@@ -1,4 +1,7 @@
-﻿namespace YuiAssistant.Interfaces;
+﻿using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+namespace YuiAssistant.Interfaces;
 
 public interface IMemoryService
 {

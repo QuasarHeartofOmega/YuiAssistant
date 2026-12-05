@@ -1,4 +1,6 @@
-﻿namespace YuiAssistant.Interfaces;
+﻿using System.Threading;
+using System.Threading.Tasks;
+namespace YuiAssistant.Interfaces;
 
 public interface IExecutorService
 {

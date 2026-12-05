@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
@@ -306,28 +310,6 @@ public static class LlamaNativeLoader
                 yield return baseDir;
                 break;
         }
-    }
-
-    private static string? NormalizeLibraryName(string libraryName)
-    {
-        // LLamaSharp импортирует "llama"; возможны варианты "libllama", "llama.dll",
-        // а также ggml/ggml-base для прямых вызовов.
-        var name = Path.GetFileNameWithoutExtension(libraryName).ToLowerInvariant();
-        if (name.StartsWith("lib")) name = name[3..];
-
-        return name switch
-        {
-            "llama" => "llama",
-            "ggml" => "ggml",
-            "ggml-base" => "ggml-base",
-            "ggml-cpu" => "ggml-cpu",
-            "ggml-cuda" => "ggml-cuda",
-            "ggml-vulkan" => "ggml-vulkan",
-            _ => null
-        };
-    }
-}
-r;
     }
 
     private static string? NormalizeLibraryName(string libraryName)

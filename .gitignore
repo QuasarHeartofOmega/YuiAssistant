@@ -11,6 +11,7 @@ obj/
 *.user
 *.suo
 *.cache
+*.patch
 
 # NuGet
 packages/

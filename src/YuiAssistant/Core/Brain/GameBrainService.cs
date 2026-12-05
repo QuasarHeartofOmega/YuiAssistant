@@ -253,7 +253,4 @@ public class GameBrainService : IGameBrainService
         _stateGate.Dispose();
         _inferGate.Dispose();
     }
-}te.Dispose();
-        _inferGate.Dispose();
-    }
 }
