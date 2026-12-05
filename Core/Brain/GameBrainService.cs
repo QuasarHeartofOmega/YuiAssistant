@@ -1,0 +1,251 @@
+﻿using System;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using LLama;
+using LLama.Common;
+using LLama.Sampling; // <-- Правильный namespace для DefaultSamplingPipeline
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using YuiAssistant.Interfaces;
+using YuiAssistant.Models;
+
+namespace YuiAssistant.Core.Brain;
+
+public class GameBrainService : IGameBrainService
+{
+    private const string SystemPrompt =
+        "Ты - модуль управления персонажем Minecraft. " +
+        "Отвечай ТОЛЬКО валидным JSON, без markdown, без пояснений, без тега think. " +
+        "Формат: {\"action\":\"Mine\",\"target\":{\"x\":0,\"y\":0,\"z\":0}," +
+        "\"duration_ms\":500,\"reasoning\":\"кратко на русском\"}. " +
+        "Допустимые action: Move, Mine, Place, Craft, Attack, UseItem, Wait. " +
+        "Если данных недостаточно или цель недоступна - используй Wait.";
+
+    private readonly AppSettings _settings;
+    private readonly ILogger<GameBrainService> _logger;
+
+    private readonly SemaphoreSlim _stateGate = new(1, 1);
+    private readonly SemaphoreSlim _inferGate = new(1, 1);
+    private readonly object _ctsLock = new();
+
+    private LLamaWeights? _weights;
+    private LLamaContext? _context;
+    private InteractiveExecutor? _executor;
+    private CancellationTokenSource? _activeInference;
+
+    private bool _isInitialized;
+    private bool _isPoisoned;
+
+    public double CurrentTokensPerSecond { get; private set; }
+
+    public GameBrainService(IOptions<AppSettings> settings, ILogger<GameBrainService> logger)
+    {
+        _settings = settings.Value;
+        _logger = logger;
+    }
+
+    public async Task InitializeAsync(CancellationToken cancellationToken)
+    {
+        await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_isInitialized && !_isPoisoned)
+                return;
+
+            ReleaseCore();
+
+            var parameters = new ModelParams(_settings.Llm.GameModelPath)
+            {
+                ContextSize = 2048,
+                BatchSize = 512,
+                GpuLayerCount = _settings.Hardware.ForceCpu ? 0 : _settings.Hardware.GpuLayerCount
+            };
+
+            _weights = LLamaWeights.LoadFromFile(parameters);
+            _context = _weights.CreateContext(parameters);
+            _executor = new InteractiveExecutor(_context);
+
+            _isPoisoned = false;
+            _isInitialized = true;
+
+            _logger.LogInformation("GameBrain initialized.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Ошибка инициализации GameBrain");
+            ReleaseCore();
+            throw;
+        }
+        finally
+        {
+            _stateGate.Release();
+        }
+    }
+
+    public async Task<GameActionDto?> DecideActionAsync(
+        GameVisionDto vision,
+        SmartStateDto state,
+        string currentGoal,
+        CancellationToken cancellationToken)
+    {
+        await _inferGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        CancellationTokenSource? linked = null;
+
+        try
+        {
+            if (!_isInitialized || _executor == null)
+                throw new InvalidOperationException("GameBrain не инициализирован.");
+
+            if (_isPoisoned)
+                throw new InvalidOperationException("Контекст GameBrain поврежден.");
+
+            linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+            lock (_ctsLock)
+            {
+                _activeInference = linked;
+            }
+
+            string payload = JsonSerializer.Serialize(new { vision, state, currentGoal });
+
+            string fullPrompt =
+                $"<|im_start|>system\n{SystemPrompt}<|im_end|>\n" +
+                $"<|im_start|>user\n{payload}<|im_end|>\n" +
+                "<|im_start|>assistant";
+
+            var inferenceParams = new InferenceParams
+            {
+                MaxTokens = 256,
+                AntiPrompts = _settings.Llm.StopSequences.ToList(),
+                SamplingPipeline = new DefaultSamplingPipeline // <-- Исправленный namespace
+                {
+                    Temperature = 0.2f // Низкая температура для детерминированного JSON
+                }
+            };
+
+            var sb = new StringBuilder();
+            var start = DateTime.UtcNow;
+            int tokens = 0;
+
+            await foreach (var token in _executor
+                .InferAsync(fullPrompt, inferenceParams, linked.Token)
+                .ConfigureAwait(false))
+            {
+                sb.Append(token);
+                tokens++;
+            }
+
+            double seconds = (DateTime.UtcNow - start).TotalSeconds;
+            CurrentTokensPerSecond = seconds > 0 ? tokens / seconds : 0;
+
+            string clean = sb.ToString().Trim();
+            int first = clean.IndexOf('{');
+            int last = clean.LastIndexOf('}');
+
+            if (first < 0 || last <= first)
+                throw new JsonException("В ответе модели нет JSON-объекта.");
+
+            clean = clean.Substring(first, last - first + 1);
+
+            return JsonSerializer.Deserialize<GameActionDto>(clean,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (Exception ex)
+        {
+            _isPoisoned = true;
+            _logger.LogError(ex, "Ошибка решения GameBrain.");
+            return new GameActionDto { Action = ActionType.Wait, Reasoning = "Ошибка модели" };
+        }
+        finally
+        {
+            lock (_ctsLock)
+            {
+                _activeInference = null;
+            }
+
+            linked?.Dispose();
+            _inferGate.Release();
+        }
+    }
+
+    public async Task UnloadAsync(CancellationToken cancellationToken)
+    {
+        await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_ctsLock)
+            {
+                _activeInference?.Cancel();
+            }
+
+            if (!await _inferGate.WaitAsync(TimeSpan.FromSeconds(20), CancellationToken.None).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException("GameBrain занят, выгрузка отложена.");
+            }
+
+            try
+            {
+                ReleaseCore();
+                _logger.LogInformation("GameBrain unloaded.");
+            }
+            finally
+            {
+                _inferGate.Release();
+            }
+        }
+        finally
+        {
+            _stateGate.Release();
+        }
+    }
+
+    private void ReleaseCore()
+    {
+        lock (_ctsLock)
+        {
+            try { _activeInference?.Cancel(); }
+            catch (ObjectDisposedException) { }
+            _activeInference?.Dispose();
+            _activeInference = null;
+        }
+
+        _executor = null;
+
+        try { _context?.Dispose(); }
+        catch (Exception ex) { _logger.LogWarning(ex, "Ошибка освобождения контекста GameBrain."); }
+
+        try { _weights?.Dispose(); }
+        catch (Exception ex) { _logger.LogWarning(ex, "Ошибка освобождения весов GameBrain."); }
+
+        _context = null;
+        _weights = null;
+        _isInitialized = false;
+        _isPoisoned = false;
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (_inferGate.Wait(TimeSpan.FromSeconds(5)))
+            {
+                try { ReleaseCore(); }
+                finally { _inferGate.Release(); }
+            }
+            else
+            {
+                ReleaseCore();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Ошибка Dispose GameBrain.");
+        }
+
+        _stateGate.Dispose();
+        _inferGate.Dispose();
+    }
+}

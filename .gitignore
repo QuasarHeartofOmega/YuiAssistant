@@ -1,0 +1,19 @@
+# Visual Studio
+.vs/
+
+# Компиляция
+bin/
+obj/
+
+# Пользовательские файлы
+*.user
+*.suo
+*.cache
+
+# NuGet
+packages/
+
+# Большие бинарники
+*.dll
+*.exe
+*.pdb

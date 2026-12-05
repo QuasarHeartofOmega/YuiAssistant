@@ -1,0 +1,103 @@
+<UserControl x:Class="YuiAssistant.UI.Controls.AudioVisualizer"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Width="200" Height="200">
+    <Grid>
+        <!-- Кольца -->
+        <Ellipse Width="180" Height="180" Stroke="#3F3F46" StrokeThickness="1" StrokeDashArray="4 4">
+            <Ellipse.RenderTransform>
+                <RotateTransform x:Name="Ring1" CenterX="90" CenterY="90"/>
+            </Ellipse.RenderTransform>
+            <Ellipse.Triggers>
+                <EventTrigger RoutedEvent="Loaded">
+                    <BeginStoryboard>
+                        <Storyboard RepeatBehavior="Forever">
+                            <DoubleAnimation Storyboard.TargetName="Ring1" Storyboard.TargetProperty="Angle" From="0" To="360" Duration="0:0:20"/>
+                        </Storyboard>
+                    </BeginStoryboard>
+                </EventTrigger>
+            </Ellipse.Triggers>
+        </Ellipse>
+        <Ellipse Width="160" Height="160" Stroke="#3F3F46" StrokeThickness="1" StrokeDashArray="2 6">
+            <Ellipse.RenderTransform>
+                <RotateTransform x:Name="Ring2" CenterX="80" CenterY="80"/>
+            </Ellipse.RenderTransform>
+            <Ellipse.Triggers>
+                <EventTrigger RoutedEvent="Loaded">
+                    <BeginStoryboard>
+                        <Storyboard RepeatBehavior="Forever">
+                            <DoubleAnimation Storyboard.TargetName="Ring2" Storyboard.TargetProperty="Angle" From="360" To="0" Duration="0:0:15"/>
+                        </Storyboard>
+                    </BeginStoryboard>
+                </EventTrigger>
+            </Ellipse.Triggers>
+        </Ellipse>
+
+        <!-- Внутренний круг -->
+        <Ellipse Width="140" Height="140" StrokeThickness="3">
+            <Ellipse.Stroke>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <!-- ИСПРАВЛЕНО: RelativeSource для привязки к свойствам UserControl -->
+                    <GradientStop Color="{Binding StrokeColor1, RelativeSource={RelativeSource AncestorType=UserControl}}" Offset="0"/>
+                    <GradientStop Color="{Binding StrokeColor2, RelativeSource={RelativeSource AncestorType=UserControl}}" Offset="1"/>
+                </LinearGradientBrush>
+            </Ellipse.Stroke>
+            <Ellipse.Effect>
+                <DropShadowEffect Color="{Binding StrokeColor1, RelativeSource={RelativeSource AncestorType=UserControl}}" BlurRadius="15" ShadowDepth="0" Opacity="0.5"/>
+            </Ellipse.Effect>
+        </Ellipse>
+
+        <!-- Волны: Viewbox гарантирует идеальную центровку и масштабирование -->
+        <Viewbox Width="140" Height="140">
+            <Grid Width="200" Height="200">
+                <Grid.Clip>
+                    <EllipseGeometry Center="100,100" RadiusX="95" RadiusY="95" />
+                </Grid.Clip>
+
+                <!-- Верхняя волна (идеально симметричная) -->
+                <Path Data="M 0,100 C 50,100 50,20 100,20 C 150,20 150,100 200,100" 
+                      Stroke="{Binding StrokeColor1, RelativeSource={RelativeSource AncestorType=UserControl}}" 
+                      StrokeThickness="3" Fill="Transparent" Opacity="0.9">
+                    <Path.RenderTransform>
+                        <TranslateTransform x:Name="Wave1" Y="0"/>
+                    </Path.RenderTransform>
+                    <Path.Triggers>
+                        <EventTrigger RoutedEvent="Loaded">
+                            <BeginStoryboard>
+                                <Storyboard RepeatBehavior="Forever">
+                                    <DoubleAnimation Storyboard.TargetName="Wave1" Storyboard.TargetProperty="Y" From="-15" To="15" Duration="0:0:1.2" AutoReverse="True">
+                                        <DoubleAnimation.EasingFunction>
+                                            <SineEase EasingMode="EaseInOut"/>
+                                        </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
+                    </Path.Triggers>
+                </Path>
+
+                <!-- Нижняя волна -->
+                <Path Data="M 0,100 C 50,100 50,180 100,180 C 150,180 150,100 200,100" 
+                      Stroke="{Binding StrokeColor2, RelativeSource={RelativeSource AncestorType=UserControl}}" 
+                      StrokeThickness="3" Fill="Transparent" Opacity="0.7">
+                    <Path.RenderTransform>
+                        <TranslateTransform x:Name="Wave2" Y="0"/>
+                    </Path.RenderTransform>
+                    <Path.Triggers>
+                        <EventTrigger RoutedEvent="Loaded">
+                            <BeginStoryboard>
+                                <Storyboard RepeatBehavior="Forever">
+                                    <DoubleAnimation Storyboard.TargetName="Wave2" Storyboard.TargetProperty="Y" From="15" To="-15" Duration="0:0:1.5" AutoReverse="True">
+                                        <DoubleAnimation.EasingFunction>
+                                            <SineEase EasingMode="EaseInOut"/>
+                                        </DoubleAnimation.EasingFunction>
+                                    </DoubleAnimation>
+                                </Storyboard>
+                            </BeginStoryboard>
+                        </EventTrigger>
+                    </Path.Triggers>
+                </Path>
+            </Grid>
+        </Viewbox>
+    </Grid>
+</UserControl>

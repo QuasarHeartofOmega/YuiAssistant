@@ -1,0 +1,232 @@
+<ui:FluentWindow x:Class="YuiAssistant.UI.MainWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:controls="clr-namespace:YuiAssistant.UI.Controls"
+                 Title="Yui Assistant" 
+                 Width="900" Height="700"
+                 MinWidth="600" MinHeight="500"
+                 WindowStartupLocation="CenterScreen"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowCornerPreference="Round"
+                 Background="#1A1A1A"
+                 FontFamily="Segoe UI, Segoe UI Emoji">
+    <!-- Принудительно цветные эмодзи -->
+
+    <ui:FluentWindow.Resources>
+        <Style x:Key="IconBtnStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Width" Value="36"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#33FFFFFF"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </ui:FluentWindow.Resources>
+
+    <Grid>
+        <!-- Выезжающая боковая панель -->
+        <Border Width="{Binding SidebarWidth}" Background="#252526" BorderBrush="#33FFFFFF" BorderThickness="0,0,1,0" HorizontalAlignment="Left" Panel.ZIndex="100">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="20" ShadowDepth="5" Opacity="0.6"/>
+            </Border.Effect>
+            <StackPanel Margin="20,60,20,20">
+                <TextBlock Text="Меню" FontSize="20" FontWeight="SemiBold" Foreground="White" Margin="0,0,0,24"/>
+
+                <Button Content="🏠 Главная" Style="{StaticResource IconBtnStyle}" Height="44" Width="Auto" HorizontalContentAlignment="Left" Padding="12,0" Command="{Binding ToggleSidebarCommand}"/>
+                <Button Content="⚙️ Настройки" Style="{StaticResource IconBtnStyle}" Height="44" Width="Auto" HorizontalContentAlignment="Left" Padding="12,0" Command="{Binding OpenSettingsCommand}" Margin="0,8,0,0"/>
+
+                <TextBlock Text="Управление" FontSize="12" Foreground="#888888" Margin="12,24,0,8"/>
+                <Button Content="🗑️ Очистить чат" Style="{StaticResource IconBtnStyle}" Height="36" Width="Auto" HorizontalContentAlignment="Left" Padding="12,0" FontSize="13" Command="{Binding ClearChatCommand}"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Основной контент -->
+        <Grid Margin="{Binding SidebarWidth, Converter={StaticResource SidebarMarginConverter}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48"/>
+                <!-- Верхняя панель -->
+                <RowDefinition Height="Auto"/>
+                <!-- Визуализатор -->
+                <RowDefinition Height="*"/>
+                <!-- История чата -->
+                <RowDefinition Height="Auto"/>
+                <!-- Поле ввода -->
+            </Grid.RowDefinitions>
+
+            <!-- ВЕРХНЯЯ ПАНЕЛЬ -->
+            <Border Grid.Row="0" Background="#22FFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="0,0,0,1">
+                <Grid Margin="16,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Лого, кнопка меню и имя -->
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="☰" Style="{StaticResource IconBtnStyle}" Command="{Binding ToggleSidebarCommand}" Margin="0,0,12,0" ToolTip="Меню"/>
+                        <Ellipse Width="28" Height="28">
+                            <Ellipse.Fill>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Color="#0078D4" Offset="0"/>
+                                    <GradientStop Color="#A020F0" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Ellipse.Fill>
+                        </Ellipse>
+                        <TextBlock Text="Юи" FontSize="15" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                    </StackPanel>
+
+                    <!-- Индикатор состояния -->
+                    <Border Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Background="#33FFFFFF" CornerRadius="12" Padding="12,6">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="8" Height="8" Fill="{Binding StatusDotColor}" VerticalAlignment="Center" Margin="0,0,8,0">
+                                <Ellipse.Triggers>
+                                    <EventTrigger RoutedEvent="Loaded">
+                                        <BeginStoryboard>
+                                            <Storyboard RepeatBehavior="Forever">
+                                                <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.4" To="1.0" Duration="0:0:1.2" AutoReverse="True"/>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </EventTrigger>
+                                </Ellipse.Triggers>
+                            </Ellipse>
+                            <TextBlock Text="{Binding StatusText}" FontSize="13" Foreground="White" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Кнопки окна -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal">
+                        <Button Content="─" Style="{StaticResource IconBtnStyle}" Command="{Binding MinimizeWindowCommand}" ToolTip="Свернуть"/>
+                        <Button Content="□" Style="{StaticResource IconBtnStyle}" Command="{Binding MaximizeWindowCommand}" ToolTip="Развернуть"/>
+                        <Button Content="✕" Style="{StaticResource IconBtnStyle}" Command="{Binding CloseWindowCommand}" ToolTip="Закрыть"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ВИЗУАЛИЗАТОР (теперь строго по центру, без кривых маржинов и трансформаций) -->
+            <controls:AudioVisualizer Grid.Row="1" State="{Binding AssistantState}" Width="180" Height="180" HorizontalAlignment="Center" Margin="0,15,0,15"/>
+
+            <!-- ИСТОРИЯ ЧАТА -->
+            <ListBox Grid.Row="2" ItemsSource="{Binding ChatHistory}" Background="Transparent" BorderThickness="0" Margin="24,0,24,16" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Border Background="#2D2D30" CornerRadius="10" Padding="14" Margin="0,0,0,12" HorizontalAlignment="{Binding Alignment}" MaxWidth="600">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="{Binding Role}" FontSize="11" FontWeight="Bold" Foreground="#888888" Margin="0,0,0,6"/>
+                                    <TextBlock Text="{Binding Message}" TextWrapping="Wrap" FontSize="14" Foreground="White" LineHeight="20"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Content="📋" Command="{Binding DataContext.CopyMessageCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding Message}" ToolTip="Копировать" Width="30" Height="30" Padding="0" FontSize="13" VerticalAlignment="Top" Margin="12,0,0,0" Style="{StaticResource IconBtnStyle}"/>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
+            <!-- ПОЛЕ ВВОДА ТЕКСТА -->
+            <Grid Grid.Row="3" Margin="24,0,24,24">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBox Grid.Column="0" Text="{Binding UserInput, UpdateSourceTrigger=PropertyChanged}" Height="44" VerticalContentAlignment="Center" Padding="16,0" FontSize="14" Background="#2D2D30" Foreground="White" BorderBrush="#3F3F46" BorderThickness="1">
+                    <TextBox.InputBindings>
+                        <KeyBinding Key="Enter" Command="{Binding SendMessageCommand}"/>
+                    </TextBox.InputBindings>
+                </TextBox>
+
+                <Button Grid.Column="1" Content="Отправить" Command="{Binding SendMessageCommand}" Width="110" Height="44" Margin="12,0,0,0" Background="#0078D4" Foreground="White" BorderThickness="0" Cursor="Hand" FontSize="14" FontWeight="SemiBold">
+                    <Button.Style>
+                        <Style TargetType="Button">
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="{TemplateBinding Background}" CornerRadius="8">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                            <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="#1084DE"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter Property="Background" Value="#0063B1"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
+            </Grid>
+        </Grid>
+
+        <!-- НИЖНЯЯ ПЛАВАЮЩАЯ КНОПКА МИКРОФОНА (поверх всего) -->
+        <Button HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,30" Width="64" Height="64" BorderThickness="0" Cursor="Hand" Command="{Binding ToggleMicCommand}" Panel.ZIndex="50">
+            <Button.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#0078D4" Offset="0"/>
+                    <GradientStop Color="#A020F0" Offset="1"/>
+                </LinearGradientBrush>
+            </Button.Background>
+            <Button.Style>
+                <Style TargetType="Button">
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="Button">
+                                <Grid>
+                                    <Ellipse x:Name="MicPulseEllipse" Fill="{TemplateBinding Background}"/>
+                                    <Ellipse Stroke="White" StrokeThickness="2.5" Margin="6"/>
+                                    <TextBlock Text="🎤" FontSize="24" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                        <TextBlock.RenderTransform>
+                                            <ScaleTransform ScaleX="1.1" ScaleY="1.1"/>
+                                        </TextBlock.RenderTransform>
+                                    </TextBlock>
+                                </Grid>
+                                <ControlTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding DataContext.IsMicActive, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                                        <DataTrigger.EnterActions>
+                                            <BeginStoryboard>
+                                                <Storyboard RepeatBehavior="Forever">
+                                                    <DoubleAnimation Storyboard.TargetName="MicPulseEllipse" Storyboard.TargetProperty="Opacity" From="1" To="0.3" Duration="0:0:1.5" AutoReverse="True"/>
+                                                </Storyboard>
+                                            </BeginStoryboard>
+                                        </DataTrigger.EnterActions>
+                                    </DataTrigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                    <Style.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="RenderTransform">
+                                <Setter.Value>
+                                    <ScaleTransform ScaleX="1.1" ScaleY="1.1"/>
+                                </Setter.Value>
+                            </Setter>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter Property="RenderTransform">
+                                <Setter.Value>
+                                    <ScaleTransform ScaleX="0.95" ScaleY="0.95"/>
+                                </Setter.Value>
+                            </Setter>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </Button.Style>
+        </Button>
+    </Grid>
+</ui:FluentWindow>

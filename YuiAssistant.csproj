@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<OutputType>WinExe</OutputType>
+		<TargetFramework>net8.0-windows</TargetFramework>
+		<RuntimeIdentifier>win-x64</RuntimeIdentifier>
+		<Nullable>enable</Nullable>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<UseWPF>true</UseWPF>
+		<LangVersion>12.0</LangVersion>
+		<ApplicationIcon>Assets\yui_icon.ico</ApplicationIcon>
+		<SelfContained>true</SelfContained>
+		<PublishSingleFile>false</PublishSingleFile>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<!-- UI Frameworks -->
+		<PackageReference Include="WPF-UI" Version="3.0.5" />
+		<PackageReference Include="Hardcodet.NotifyIcon.Wpf" Version="2.0.1" />
+
+		<!-- LLM Inference -->
+		<PackageReference Include="LLamaSharp" Version="0.25.0" />
+		<PackageReference Include="LLamaSharp.Backend.Cpu" Version="0.25.0" />
+		<PackageReference Include="LLamaSharp.Backend.OpenCL" Version="0.13.0" />
+
+		<!-- Voice Processing -->
+		<PackageReference Include="Vosk" Version="0.3.38" />
+		<PackageReference Include="Whisper.net" Version="1.5.0" />
+		<PackageReference Include="Whisper.net.Runtime" Version="1.5.0" />
+		<PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.13.4" />
+		<PackageReference Include="NAudio" Version="2.2.1" />
+
+		<!-- System & Scripting -->
+		<PackageReference Include="Microsoft.PowerShell.SDK" Version="7.4.5" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Console" Version="8.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="8.0.0" />
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.0" />
+
+		<!-- Utilities (Обновлено для устранения уязвимости GHSA-8g4q-xg66-9fp4) -->
+		<PackageReference Include="System.Text.Json" Version="8.0.5" />
+	</ItemGroup>
+
+	<ItemGroup>
+	  <Page Include="App.xaml" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<None Update="Config\appsettings.json">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</None>
+		<None Update="ModelsData\**\*">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</None>
+	</ItemGroup>
+
+</Project>

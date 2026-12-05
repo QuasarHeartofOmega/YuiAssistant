@@ -1,0 +1,35 @@
+﻿namespace YuiAssistant.Models;
+
+public enum AssistantState
+{
+    Idle,
+    Listening,
+    Thinking,
+    Talking,
+    Gaming,
+    Error
+}
+
+public enum QueuePriority
+{
+    Low = 0,
+    Normal = 1,
+    Preemptive = 2
+}
+
+public enum BrainType
+{
+    Chat,   // Qwen2.5-1.5B-Instruct
+    Game    // Qwen2.5-Coder-3B-Instruct
+}
+
+public enum ActionType
+{
+    Move,
+    Mine,
+    Place,
+    Craft,
+    Attack,
+    UseItem,
+    Wait
+}
