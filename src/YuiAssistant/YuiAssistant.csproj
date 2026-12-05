@@ -89,13 +89,18 @@
 			<LlamaCpuFile Condition="'@(LlamaCpuFile)' == ''" Include="$(LlamaCpuNativeDir)noavx\*.dll" />
 
 			<LlamaCuda12File Include="$(LlamaCuda12NativeDir)*.dll" Condition="'$(LlamaWithCuda12)' == 'true'" />
+			<!-- PLAN.md п.5: запасная раскладка пакета (стандартный RID-путь), если основная пуста. -->
+			<LlamaCuda12File Include="$(LlamaPackagesRoot)llamasharp.backend.cuda12.windows\$(LlamaSharpBackendVersion)\runtimes\win-x64\native\*.dll" Condition="'$(LlamaWithCuda12)' == 'true' AND '@(LlamaCuda12File)' == ''" />
 			<LlamaVulkanFile Include="$(LlamaVulkanNativeDir)*.dll" Condition="'$(LlamaWithVulkan)' == 'true'" />
+			<LlamaVulkanFile Include="$(LlamaPackagesRoot)llamasharp.backend.vulkan.windows\$(LlamaSharpBackendVersion)\runtimes\win-x64\native\*.dll" Condition="'$(LlamaWithVulkan)' == 'true' AND '@(LlamaVulkanFile)' == ''" />
 		</ItemGroup>
 
 		<Message Importance="high" Text="llama.cpp CPU: @(LlamaCpuFile->'%(Filename)%(Extension)', ', ') -> $(OutDir)" Condition="'@(LlamaCpuFile)' != ''" />
 		<Message Importance="high" Text="llama.cpp CUDA12: @(LlamaCuda12File->'%(Filename)%(Extension)', ', ') -> $(OutDir)cuda12\" Condition="'@(LlamaCuda12File)' != ''" />
 		<Message Importance="high" Text="llama.cpp Vulkan: @(LlamaVulkanFile->'%(Filename)%(Extension)', ', ') -> $(OutDir)vulkan\" Condition="'@(LlamaVulkanFile)' != ''" />
 		<Message Importance="high" Text="ВНИМАНИЕ: нативные DLL llama.cpp не найдены в $(LlamaCpuNativeDir). Выполните dotnet restore для src/YuiAssistant." Condition="'@(LlamaCpuFile)' == ''" />
+		<Message Importance="high" Text="ВНИМАНИЕ: Vulkan DLL не найдены в $(LlamaVulkanNativeDir). Выполните dotnet restore; сборка с LlamaGpuBackends=none/cpu не включает Vulkan (PLAN.md п.5)." Condition="'$(LlamaWithVulkan)' == 'true' AND '@(LlamaVulkanFile)' == ''" />
+		<Message Importance="high" Text="ВНИМАНИЕ: CUDA12 DLL не найдены в $(LlamaCuda12NativeDir). Выполните dotnet restore; сборка с LlamaGpuBackends=none/cpu не включает CUDA12." Condition="'$(LlamaWithCuda12)' == 'true' AND '@(LlamaCuda12File)' == ''" />
 
 		<Copy SourceFiles="@(LlamaCpuFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
 		<Copy SourceFiles="@(LlamaCuda12File)" DestinationFolder="$(OutDir)cuda12\" SkipUnchangedFiles="true" Condition="'@(LlamaCuda12File)' != ''" />

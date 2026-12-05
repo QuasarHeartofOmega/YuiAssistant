@@ -1,4 +1,4 @@
-﻿using System.Threading;
+using System.Threading;
 using System.Threading.Tasks;
 using System;
 using System.IO;
@@ -87,6 +87,7 @@ public partial class App : Application
         services.AddSingleton<IOrchestratorService, OrchestratorService>();
         services.AddSingleton<IVoiceService, VoiceService>();
         services.AddSingleton<IGameControlService, GameControlService>();
+        services.AddSingleton<IEmbeddingService, EmbeddingService>();
         services.AddSingleton<IMemoryService, MemoryService>();
         services.AddSingleton<IExecutorService, ExecutorService>();
         services.AddSingleton<ISafetyService, SafetyService>();

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -74,7 +74,12 @@ public class OrchestratorService : IOrchestratorService, IDisposable
             _queue.Enqueue(item, rank);
         }
 
-        return tcs.Task.ContinueWith(t => (T)t.Result!);
+        // PLAN.md п.11: без ContinueWith(t => t.Result) — отмена/ошибка пробрасываются
+        // напрямую, а не оборачиваются в AggregateException.
+        return AwaitResultAsync(tcs.Task);
+
+        async Task<T> AwaitResultAsync(Task<object?> task) =>
+            (T)(await task.ConfigureAwait(false))!;
     }
 
     public async Task SwapToChatAsync(CancellationToken cancellationToken)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
+using YuiAssistant.Core.Hardware;
 
 namespace YuiAssistant.Core.Brain;
 
@@ -39,6 +40,7 @@ public class GameBrainService : IGameBrainService
 
     private bool _isInitialized;
     private bool _isPoisoned;
+    private bool _supportsThinkingToggle;
 
     public double CurrentTokensPerSecond { get; private set; }
 
@@ -70,6 +72,10 @@ public class GameBrainService : IGameBrainService
             _weights = weights;
             _context = context;
             _executor = new InteractiveExecutor(_context);
+
+            // PLAN.md п.1: маркеры thinking — только для моделей, которые их понимают.
+            var gguf = GgufInspector.TryInspect(_settings.Llm.GameModelPath);
+            _supportsThinkingToggle = ThinkingPolicy.SupportsThinkingToggle(gguf?.Architecture);
 
             _isPoisoned = false;
             _isInitialized = true;
@@ -114,7 +120,7 @@ public class GameBrainService : IGameBrainService
 
             string payload = JsonSerializer.Serialize(new { vision, state, currentGoal });
 
-            var systemPrompt = ThinkingPolicy.ApplyToSystemPrompt(SystemPrompt, _settings.Llm.EnableThinking);
+            var systemPrompt = ThinkingPolicy.ApplyToSystemPrompt(SystemPrompt, _settings.Llm.EnableThinking, _supportsThinkingToggle);
             string fullPrompt =
                 $"<|im_start|>system\n{systemPrompt}<|im_end|>\n" +
                 $"<|im_start|>user\n{payload}<|im_end|>\n" +

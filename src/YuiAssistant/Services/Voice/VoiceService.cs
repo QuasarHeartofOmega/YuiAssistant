@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NAudio.Wave;
+using SherpaOnnx;
 using Vosk;
 using Whisper.net;
 using YuiAssistant.Interfaces;
@@ -23,6 +24,11 @@ public class VoiceService : IVoiceService
     private WhisperProcessor? _whisperProcessor;
     private WaveInEvent? _waveIn;
     private CancellationTokenSource? _listeningCts;
+
+    // Piper TTS через sherpa-onnx (PLAN.md, п.4). null — модель недоступна,
+    // синтез идёт через System.Speech (честный fallback с предупреждением в логе).
+    private OfflineTts? _piperTts;
+    private readonly SemaphoreSlim _ttsGate = new(1, 1);
 
     public bool IsMicMuted { get; private set; }
     public bool IsAssistantMuted { get; private set; }
@@ -50,7 +56,10 @@ public class VoiceService : IVoiceService
                     .WithLanguage("ru")
                     .Build();
 
-                _logger.LogInformation("Voice services (Vosk, Whisper) initialized successfully. TTS using System.Speech.");
+                InitializePiperTts();
+
+                _logger.LogInformation("Voice services (Vosk, Whisper) initialized successfully. TTS: {TtsEngine}",
+                    _piperTts != null ? "Piper (sherpa-onnx)" : "System.Speech (fallback)");
             }
             catch (Exception ex)
             {
@@ -58,6 +67,56 @@ public class VoiceService : IVoiceService
                 throw;
             }
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Инициализация Piper VITS (ru_RU-denis) через sherpa-onnx.
+    /// Голос фонемный: для русского обязательна папка espeak-ng-data рядом с model.onnx
+    /// (см. docs/MODELS.md). Без неё или при любой ошибке — fallback на System.Speech.
+    /// </summary>
+    private void InitializePiperTts()
+    {
+        try
+        {
+            var dir = _settings.Voice.SherpaTtsModelPath;
+            var modelPath = Path.Combine(dir, "model.onnx");
+            var tokensPath = Path.Combine(dir, "tokens.txt");
+            var dataDir = Path.Combine(dir, "espeak-ng-data");
+
+            if (!File.Exists(modelPath) || !File.Exists(tokensPath))
+            {
+                _logger.LogWarning(
+                    "Piper TTS: модель не найдена в {Dir} (нужны model.onnx и tokens.txt). TTS через System.Speech.", dir);
+                return;
+            }
+
+            if (!Directory.Exists(dataDir))
+            {
+                _logger.LogWarning(
+                    "Piper TTS: в {Dir} нет каталога espeak-ng-data — фонемизация русского невозможна. " +
+                    "Скачайте полный архив vits-piper-ru_RU-denis-medium (см. docs/MODELS.md). TTS через System.Speech.", dir);
+                return;
+            }
+
+            var config = new OfflineTtsConfig();
+            config.Model.Vits.Model = modelPath;
+            config.Model.Vits.Tokens = tokensPath;
+            config.Model.Vits.DataDir = dataDir;
+            config.Model.NumThreads = 2;
+            config.Model.Provider = "cpu";
+            config.Model.Debug = 0;
+            config.MaxNumSentences = 2;
+
+            _piperTts = new OfflineTts(config);
+            _logger.LogInformation("Piper TTS (sherpa-onnx) инициализирован: {Dir}, sampleRate={Rate} Hz, speakers={Speakers}",
+                dir, _piperTts.SampleRate, _piperTts.NumSpeakers);
+        }
+        catch (Exception ex)
+        {
+            try { _piperTts?.Dispose(); } catch { }
+            _piperTts = null;
+            _logger.LogWarning(ex, "Piper TTS недоступен — fallback на System.Speech.");
+        }
     }
 
     public void StartContinuousListening()
@@ -174,32 +233,102 @@ public class VoiceService : IVoiceService
         text = new string(text.Where(c => char.IsLetterOrDigit(c) || char.IsPunctuation(c) || char.IsWhiteSpace(c)).ToArray()).Trim();
         if (string.IsNullOrWhiteSpace(text)) return;
 
-        await Task.Run(() =>
+        // Сериализуем синтез: OfflineTts.Generate не потокобезопасен.
+        await _ttsGate.WaitAsync(cancellationToken);
+        try
         {
-            try
+            await Task.Run(() =>
             {
-                using var synthesizer = new System.Speech.Synthesis.SpeechSynthesizer();
-                synthesizer.Rate = 0;
-                synthesizer.Volume = 100;
-
-                var ruVoice = synthesizer.GetInstalledVoices().FirstOrDefault(v => v.VoiceInfo.Culture.Name.StartsWith("ru"));
-                if (ruVoice != null)
+                if (_piperTts != null)
                 {
-                    synthesizer.SelectVoice(ruVoice.VoiceInfo.Name);
-                }
-                else
-                {
-                    _logger.LogWarning("Русский голос TTS не найден в системе. Используется голос по умолчанию.");
+                    try
+                    {
+                        SpeakWithPiper(text, cancellationToken);
+                        return;
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Piper TTS не справился — fallback на System.Speech.");
+                    }
                 }
 
-                synthesizer.Speak(text);
-                _logger.LogInformation("TTS (System.Speech) успешно отработал.");
-            }
-            catch (Exception ex)
+                SpeakWithSystemSpeech(text);
+            }, cancellationToken);
+        }
+        finally
+        {
+            _ttsGate.Release();
+        }
+    }
+
+    /// <summary>Синтез Piper VITS + воспроизведение через NAudio (float32 → PCM16).</summary>
+    private void SpeakWithPiper(string text, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var audio = _piperTts!.Generate(text, (float)_settings.Voice.TtsSpeed, 0);
+        try
+        {
+            var samples = audio.Samples;
+            if (samples.Length == 0) return;
+            ct.ThrowIfCancellationRequested();
+
+            var pcm = new byte[samples.Length * 2];
+            for (int i = 0; i < samples.Length; i++)
             {
-                _logger.LogError(ex, "Ошибка при воспроизведении TTS через System.Speech");
+                var s = (short)(Math.Clamp(samples[i], -1f, 1f) * short.MaxValue);
+                pcm[i * 2] = (byte)(s & 0xFF);
+                pcm[i * 2 + 1] = (byte)((s >> 8) & 0xFF);
             }
-        }, cancellationToken);
+
+            using var ms = new MemoryStream(pcm, writable: false);
+            using var waveStream = new RawSourceWaveStream(ms, new WaveFormat(audio.SampleRate, 16, 1));
+            using var output = new WaveOutEvent();
+            output.Init(waveStream);
+            output.Play();
+
+            while (output.PlaybackState == PlaybackState.Playing)
+            {
+                ct.ThrowIfCancellationRequested();
+                Thread.Sleep(40);
+            }
+            output.Stop();
+
+            _logger.LogInformation("TTS (Piper / sherpa-onnx) успешно отработал.");
+        }
+        finally
+        {
+            audio.Dispose();
+        }
+    }
+
+    /// <summary>Fallback: системный синтезатор Windows (роботизированный голос).</summary>
+    private void SpeakWithSystemSpeech(string text)
+    {
+        try
+        {
+            using var synthesizer = new System.Speech.Synthesis.SpeechSynthesizer();
+            synthesizer.Rate = 0;
+            synthesizer.Volume = 100;
+
+            var ruVoice = synthesizer.GetInstalledVoices().FirstOrDefault(v => v.VoiceInfo.Culture.Name.StartsWith("ru"));
+            if (ruVoice != null)
+            {
+                synthesizer.SelectVoice(ruVoice.VoiceInfo.Name);
+            }
+            else
+            {
+                _logger.LogWarning("Русский голос TTS не найден в системе. Используется голос по умолчанию.");
+            }
+
+            synthesizer.Speak(text);
+            _logger.LogInformation("TTS (System.Speech) успешно отработал.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Ошибка при воспроизведении TTS через System.Speech");
+        }
     }
 
     public void MuteMicrophone(bool isMuted) => IsMicMuted = isMuted;
@@ -211,5 +340,7 @@ public class VoiceService : IVoiceService
         _voskRecognizer?.Dispose();
         _voskModel?.Dispose();
         _whisperProcessor?.Dispose();
+        _piperTts?.Dispose();
+        _ttsGate.Dispose();
     }
 }

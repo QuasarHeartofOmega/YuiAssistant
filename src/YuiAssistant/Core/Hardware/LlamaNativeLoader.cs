@@ -116,7 +116,10 @@ public static class LlamaNativeLoader
 
             if (!HasBackendFiles(backend))
             {
-                _logger?.LogWarning("Бэкенд {Backend}: нативные файлы не найдены на диске", backend);
+                _logger?.LogWarning(
+                    "Бэкенд {Backend}: нативные файлы не найдены. Искали в: {Dirs}. " +
+                    "Выполните dotnet restore и пересоберите с LlamaGpuBackends, включающим этот бэкенд (PLAN.md п.5).",
+                    backend, string.Join("; ", GetCandidateDirectories(backend)));
                 return false;
             }
 
@@ -296,19 +299,45 @@ public static class LlamaNativeLoader
     {
         var baseDir = AppContext.BaseDirectory;
 
-        // Строго: GPU-бэкенд ищется только в своём каталоге, CPU — в корне вывода.
-        // Никакого «тихого» переезда GPU-запроса на CPU-набор.
+        // Основной каталог — раскладка target'а CopyLlamaNativeLibraries (csproj).
+        // PLAN.md п.5: если копирование не сработало (restore не выполнялся,
+        // LlamaGpuBackends урезан), пробуем RID-раскладку вывода и NuGet-кэш пакета.
+        // CPU-набор в корне вывода для GPU-запроса НЕ используется — честный фолбэк.
         switch (backend)
         {
             case AiBackend.Cuda12:
                 yield return Path.Combine(baseDir, "cuda12");
+                foreach (var dir in BackendFallbackDirectories("llamasharp.backend.cuda12.windows", "cuda12"))
+                    yield return dir;
                 break;
             case AiBackend.Vulkan:
                 yield return Path.Combine(baseDir, "vulkan");
+                foreach (var dir in BackendFallbackDirectories("llamasharp.backend.vulkan.windows", "vulkan"))
+                    yield return dir;
                 break;
             default:
                 yield return baseDir;
                 break;
+        }
+    }
+
+    /// <summary>Запасные каталоги GPU-бэкенда: RID-раскладка вывода и NuGet-кэш (PLAN.md п.5).</summary>
+    private static IEnumerable<string> BackendFallbackDirectories(string packageName, string subDir)
+    {
+        yield return Path.Combine(AppContext.BaseDirectory, "runtimes", "win-x64", "native");
+
+        var packagesRoot = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
+        if (string.IsNullOrWhiteSpace(packagesRoot))
+            packagesRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+
+        var packageRoot = Path.Combine(packagesRoot, packageName);
+        if (!Directory.Exists(packageRoot)) yield break;
+
+        foreach (var versionDir in Directory.EnumerateDirectories(packageRoot)
+                     .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
+        {
+            yield return Path.Combine(versionDir, "LLamaSharpRuntimes", "win-x64", "native", subDir);
+            yield return Path.Combine(versionDir, "runtimes", "win-x64", "native");
         }
     }
 

@@ -1,4 +1,4 @@
-﻿namespace YuiAssistant.Models;
+namespace YuiAssistant.Models;
 
 public class AppSettings
 {
@@ -6,6 +6,7 @@ public class AppSettings
     public VoiceSettings Voice { get; set; } = new();
     public GameSettings Game { get; set; } = new();
     public HardwareSettings Hardware { get; set; } = new();
+    public MemorySettings Memory { get; set; } = new();
 }
 
 public class LlmSettings
@@ -15,6 +16,18 @@ public class LlmSettings
     public int ContextSize { get; set; } = 4096;
     public int BatchSize { get; set; } = 512;
     public string[] StopSequences { get; set; } = new[] { "<|im_end|>", "<|endoftext|>" };
+
+    /// <summary>
+    /// Бюджет истории диалога в токенах (PLAN.md п.2). 0 = авто:
+    /// фактический контекст − резерв под ответ − запас на шаблон чата.
+    /// </summary>
+    public int HistoryTokenBudget { get; set; } = 0;
+
+    /// <summary>Максимум токенов в ответе чат-мозга (PLAN.md п.9).</summary>
+    public int MaxResponseTokens { get; set; } = 256;
+
+    /// <summary>Температура чат-мозга по умолчанию: 0.3–0.6 для фактических ответов (PLAN.md п.7).</summary>
+    public double ChatTemperature { get; set; } = 0.5;
 
     /// <summary>
     /// Режим рассуждений (thinking). По умолчанию выключен (/no_think + вырезание
@@ -28,6 +41,9 @@ public class VoiceSettings
     public string VoskModelPath { get; set; } = "ModelsData/vosk-model-small-ru";
     public string WhisperModelPath { get; set; } = "ModelsData/whisper-tiny.bin";
     public string SherpaTtsModelPath { get; set; } = "ModelsData/sherpa-onnx-tts";
+
+    /// <summary>Скорость речи Piper TTS (1.0 = нормальная).</summary>
+    public double TtsSpeed { get; set; } = 1.0;
     public double VadRmsThreshold { get; set; } = 0.02;
     public int VadZeroCrossingThreshold { get; set; } = 150;
 }
@@ -39,6 +55,31 @@ public class GameSettings
 
     /// <summary>Текущая цель для GameBrain (передаётся в каждом решении).</summary>
     public string Goal { get; set; } = "Выживай, исследуй мир и добывай полезные ресурсы.";
+}
+
+/// <summary>Долговременная память: семантический поиск и LLM-экстракция фактов (PLAN.md п.10, п.3).</summary>
+public class MemorySettings
+{
+    /// <summary>Семантический поиск по фактам (при отсутствии модели — fallback на ключевые слова).</summary>
+    public bool EnableSemanticSearch { get; set; } = true;
+
+    /// <summary>GGUF embedding-модели (multilingual-e5-small). Пустой файл/отсутствие = fallback.</summary>
+    public string EmbeddingModelPath { get; set; } = "ModelsData/multilingual-e5-small-q4_k.gguf";
+
+    public int EmbeddingContextSize { get; set; } = 512;
+    public int EmbeddingBatchSize { get; set; } = 512;
+
+    /// <summary>E5-префиксы: запрос и пассаж кодируются по-разному.</summary>
+    public string EmbeddingQueryPrefix { get; set; } = "query: ";
+    public string EmbeddingPassagePrefix { get; set; } = "passage: ";
+
+    /// <summary>Минимальная cosine-близость для попадания факта в контекст.</summary>
+    public double SemanticMinSimilarity { get; set; } = 0.75;
+
+    /// <summary>LLM-экстракция фактов после ответа (фоновая, не блокирует TTS). На слабом CPU можно выключить.</summary>
+    public bool EnableLlmFactExtraction { get; set; } = true;
+    public int LlmFactExtractionMaxTokens { get; set; } = 200;
+    public int MaxFactsPerExtraction { get; set; } = 3;
 }
 
 public class HardwareSettings
@@ -57,6 +98,9 @@ public class HardwareSettings
 
     /// <summary>Минимум слоёв для оправданного оффлоада; меньше — честный CPU-режим.</summary>
     public int MinGpuLayers { get; set; } = 6;
+
+    /// <summary>Лимит одной аллокации VRAM (MiB) для legacy AMD Polaris/Vega (PLAN.md п.6).</summary>
+    public int LegacyAmdMaxAllocMb { get; set; } = 1024;
 
     /// <summary>Резерв VRAM (MiB) сверх доли — под систему/драйвер/игру.</summary>
     public int VramReserveMb { get; set; } = 512;

@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.CompilerServices;
 using YuiAssistant.Models;
 
@@ -26,16 +27,19 @@ public class AvatarService : INotifyPropertyChanged
     {
         get
         {
-            return CurrentState switch
+            // PLAN.md п.8: Assets копируются в вывод как файлы (None/PreserveNewest),
+            // а не как Resource-сборка, поэтому pack:// не работает.
+            // Отдаём абсолютный файловый путь — WPF конвертирует его в ImageSource.
+            var fileName = CurrentState switch
             {
-                AssistantState.Idle => "pack://application:,,,/Assets/avatar_idle.png",
-                AssistantState.Listening => "pack://application:,,,/Assets/avatar_listening.png",
-                AssistantState.Thinking => "pack://application:,,,/Assets/avatar_thinking.png",
-                AssistantState.Talking => "pack://application:,,,/Assets/avatar_talking.png",
-                AssistantState.Gaming => "pack://application:,,,/Assets/avatar_gaming.png",
-                AssistantState.Error => "pack://application:,,,/Assets/avatar_error.png",
-                _ => "pack://application:,,,/Assets/avatar_idle.png"
+                AssistantState.Listening => "avatar_listening.png",
+                AssistantState.Thinking => "avatar_thinking.png",
+                AssistantState.Talking => "avatar_talking.png",
+                AssistantState.Gaming => "avatar_gaming.png",
+                AssistantState.Error => "avatar_error.png",
+                _ => "avatar_idle.png"
             };
+            return Path.Combine(AppContext.BaseDirectory, "Assets", fileName);
         }
     }
 

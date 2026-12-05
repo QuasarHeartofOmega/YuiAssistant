@@ -18,7 +18,7 @@
 - 📊 **Бюджет памяти 70/30–50/50**: автоподбор GPU-слоёв и контекста под *свободную* VRAM/RAM (GGUF-метаданные читаются без загрузки весов). Система простаивает — ассистент берёт 70% свободного; память занята играми — 50%, плюс резерв. OOM-ретраи (слои ×0.7, ctx/2) и явный CPU-фолбэк.
 - 🚫 **Thinking выключен по умолчанию** (`/no_think` + вырезание `<think>`-блоков, как в AITradingSystem) — быстрый ответ без длинных раздумий; включается `Llm:EnableThinking`.
 - ⚙️ **Исполнение PowerShell-скриптов** с валидацией через `SafetyService` (белый список символов / чёрный список команд).
-- 💾 **Память**: долговременные факты в `long_term_memory.json` рядом с исполняемым файлом.
+- 💾 **Память**: долговременные факты в `long_term_memory.json`; семантический поиск (multilingual-e5-small, опционально) + фоновая LLM-экстракция фактов; команды «запомни, что…».
 - 🖼️ **Аватар с состояниями**: Idle / Listening / Thinking / Talking / Gaming / Error + визуализатор аудио.
 - 📌 **Системный трей**, Fluent-интерфейс на [WPF-UI](https://github.com/lepoco/wpfui), посессионные файловые логи в `Logs/`.
 - 🖥️ **Детект железа**: nvidia-smi / vulkaninfo / WMI + уточнение VRAM изнутри llama.cpp; учёт лимита аллокаций ~1 ГБ на старых AMD (Polaris/Vega, RX 4xx/5xx).
@@ -95,8 +95,12 @@ YuiAssistant/
 | `Llm` | `ChatModelPath` / `GameModelPath` | `ModelsData/…gguf` | пути к GGUF-моделям |
 | `Llm` | `ContextSize`, `BatchSize` | 2048 / 512 | параметры инференса (могут урезаться под бюджет памяти) |
 | `Llm` | `EnableThinking` | `false` | режим рассуждений модели (выключен ради скорости) |
+| `Llm` | `HistoryTokenBudget` | 0 | бюджет истории диалога в токенах (0 = авто от контекста) |
+| `Llm` | `MaxResponseTokens` | 256 | лимит токенов в ответе чат-мозга |
+| `Llm` | `ChatTemperature` | 0.5 | температура чат-мозга (0.3–0.6 — фактические ответы) |
 | `Voice` | `VoskModelPath`, `WhisperModelPath`, `SherpaTtsModelPath` | `ModelsData/…` | пути к голосовым моделям |
 | `Voice` | `VadRmsThreshold`, `VadZeroCrossingThreshold` | 0.02 / 150 | чувствительность VAD |
+| `Voice` | `TtsSpeed` | 1.0 | скорость речи Piper TTS |
 | `Game` | `HttpPort` | 8080 | порт моста с модом Minecraft |
 | `Game` | `StateUpdateIntervalMs` | 5000 | период обновления состояния игры |
 | `Game` | `Goal` | «Выживай, исследуй…» | текущая цель Game-мозга |
@@ -108,7 +112,12 @@ YuiAssistant/
 | `Hardware` | `IdleThreshold` | 0.7 | порог «система простаивает» (доля свободной памяти) |
 | `Hardware` | `VramReserveMb` / `RamReserveMb` | 512 / 2048 | резерв памяти сверх доли — под систему и игры |
 | `Hardware` | `MinGpuLayers` | 6 | меньше слоёв в бюджет — честный CPU-режим |
+| `Hardware` | `LegacyAmdMaxAllocMb` | 1024 | лимит одной аллокации VRAM для legacy AMD (Polaris/Vega) |
 | `Hardware` | `Threads` | 0 | потоки CPU-инференса (0 = половина ядер) |
+| `Memory` | `EnableSemanticSearch` | `true` | смысловой поиск по фактам (без модели — fallback по словам) |
+| `Memory` | `EmbeddingModelPath` | `ModelsData/multilingual-e5-small-q4_k.gguf` | embedding-модель (см. docs/MODELS.md) |
+| `Memory` | `SemanticMinSimilarity` | 0.75 | порог cosine-близости для факта в контексте |
+| `Memory` | `EnableLlmFactExtraction` | `true` | фоновая LLM-экстракция фактов после ответа |
 
 ### Бэкенды GPU при сборке
 

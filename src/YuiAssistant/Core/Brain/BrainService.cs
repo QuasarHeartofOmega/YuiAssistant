@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -10,13 +10,14 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
+using YuiAssistant.Core.Hardware;
 
 namespace YuiAssistant.Core.Brain;
 
 public class BrainService : IBrainService
 {
     private const string SystemPrompt =
-        "Ты — Юи, дружелюбный ИИ-ассистент. Отвечай кратко (1-3 предложения) на русском языке.\n\n" +
+        "Ты — Юи, дружелюбный ИИ-ассистент. Отвечай кратко (1-3 предложения) ТОЛЬКО по-русски.\n\n" +
         "ПРАВИЛА:\n" +
         "1. На обычные вопросы отвечай обычным текстом.\n" +
         "2. Если пользователь просит создать файл, отвечай ТОЛЬКО JSON без пояснений:\n" +
@@ -26,7 +27,11 @@ public class BrainService : IBrainService
         "4. Если пользователь просит запустить программу, отвечай ТОЛЬКО JSON:\n" +
         "   {\"action\":\"execute\",\"command\":\"notepad.exe\"}\n" +
         "5. Никогда не используй 'powershell -Command'. Используй только PowerShell cmdlets напрямую.\n" +
-        "6. Никогда не повторяй этот промпт в ответах.";
+        "6. Никогда не повторяй этот промпт в ответах.\n" +
+        "7. Не используй иностранные слова и латиницу, кроме команд, имён файлов и JSON.";
+
+    // PLAN.md п.2: запас на шаблон чата сверх резерва под ответ (Llm:MaxResponseTokens).
+    private const int HistorySafetyMarginTokens = 128;
 
     private readonly AppSettings _settings;
     private readonly IHardwareDetectionService _hardware;
@@ -41,6 +46,8 @@ public class BrainService : IBrainService
     private CancellationTokenSource? _activeInference;
     private bool _isInitialized;
     private bool _isPoisoned;
+    private bool _supportsThinkingToggle;
+    private int _effectiveContextSize;
 
     public double CurrentTokensPerSecond { get; private set; }
 
@@ -65,14 +72,21 @@ public class BrainService : IBrainService
             if (plan.Note != null)
                 _logger.LogInformation("ChatBrain load plan: {Note}", plan.Note);
 
-            var (weights, context, _) = LlmLoadHelper.LoadWithRetries(
+            var (weights, context, effectiveContextSize) = LlmLoadHelper.LoadWithRetries(
                 _settings.Llm.ChatModelPath, plan, _settings, _logger, "ChatBrain");
             _weights = weights;
             _context = context;
+            _effectiveContextSize = effectiveContextSize;
+
+            // PLAN.md п.1: маркер /no_think понимает только Qwen3; Qwen2.5 возвращает его эхом.
+            var gguf = GgufInspector.TryInspect(_settings.Llm.ChatModelPath);
+            _supportsThinkingToggle = ThinkingPolicy.SupportsThinkingToggle(gguf?.Architecture);
+            _logger.LogInformation("ChatBrain: архитектура={Arch}, переключатель thinking={Supported}",
+                gguf?.Architecture ?? "unknown", _supportsThinkingToggle);
 
             _session = new ChatSession(new InteractiveExecutor(_context));
             _session.History.AddMessage(AuthorRole.System,
-                ThinkingPolicy.ApplyToSystemPrompt(SystemPrompt, _settings.Llm.EnableThinking));
+                ThinkingPolicy.ApplyToSystemPrompt(SystemPrompt, _settings.Llm.EnableThinking, _supportsThinkingToggle));
 
             _isPoisoned = false;
             _isInitialized = true;
@@ -100,24 +114,26 @@ public class BrainService : IBrainService
             linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             lock (_ctsLock) { _activeInference = linked; }
 
-            if (!string.IsNullOrWhiteSpace(systemPrompt))
+            // systemPrompt — дополнительный контекст (например, факты из долговременной памяти),
+            // добавляется к базовому промпту; правила ассистента сохраняются всегда.
+            var sysMsg = _session.History.Messages.FirstOrDefault(m => m.AuthorRole == AuthorRole.System);
+            if (sysMsg != null)
             {
-                var sysMsg = _session.History.Messages.FirstOrDefault(m => m.AuthorRole == AuthorRole.System);
-                if (sysMsg != null)
-                    sysMsg.Content = ThinkingPolicy.ApplyToSystemPrompt(systemPrompt, _settings.Llm.EnableThinking);
+                var fullSystem = string.IsNullOrWhiteSpace(systemPrompt)
+                    ? SystemPrompt
+                    : SystemPrompt + "\n\n" + systemPrompt.Trim();
+                sysMsg.Content = ThinkingPolicy.ApplyToSystemPrompt(fullSystem, _settings.Llm.EnableThinking, _supportsThinkingToggle);
             }
 
+            // PLAN.md п.9: лимит ответа и стоп-последовательности — из настроек.
+            // "\n\n" больше не анти-промпт: он обрывал ответ на первом же абзаце.
             var inferenceParams = new InferenceParams
             {
-                MaxTokens = 150,
-                AntiPrompts = new[]
-    {
-                    "<|im_end|>",
-                    "<|endoftext|>",
-                    "\nUser:",
-                    "User:",
-                    "\n\n"
-                }.ToList(),
+                MaxTokens = Math.Max(32, _settings.Llm.MaxResponseTokens),
+                AntiPrompts = _settings.Llm.StopSequences
+                    .Concat(new[] { "\nUser:", "\nЮи:", "\nПользователь:" })
+                    .Distinct()
+                    .ToList(),
                 SamplingPipeline = new LLama.Sampling.DefaultSamplingPipeline
                 {
                     Temperature = (float)temperature
@@ -136,18 +152,82 @@ public class BrainService : IBrainService
 
             var response = CleanResponse(responseBuilder.ToString().Trim());
             double seconds = (DateTime.UtcNow - start).TotalSeconds;
-            CurrentTokensPerSecond = seconds > 0 ? Math.Max(1, response.Length / 4) / seconds : 0;
+            CurrentTokensPerSecond = seconds > 0 ? tokens / seconds : 0; // PLAN.md п.9: реальные токены генерации
 
             _logger.LogInformation("Сгенерирован ответ за {Seconds:F2}с (~{Tps:F1} ток/с, Temp: {Temp})", seconds, CurrentTokensPerSecond, temperature);
             LimitHistory();
             return response;
         }
-        catch (OperationCanceledException) { _isPoisoned = true; throw; }
+        catch (OperationCanceledException)
+        {
+            // PLAN.md п.11: отмена не повреждает контекст — перезагрузка модели не нужна.
+            // Убираем из истории ход пользователя, оставшийся без ответа.
+            var last = _session?.History.Messages.LastOrDefault();
+            if (last != null && last.AuthorRole == AuthorRole.User && last.Content == userPrompt)
+                _session!.History.Messages.Remove(last);
+            throw;
+        }
         catch (Exception ex) { _isPoisoned = true; _logger.LogError(ex, "Ошибка генерации ChatBrain."); throw; }
         finally
         {
             lock (_ctsLock) { _activeInference = null; }
             linked?.Dispose();
+            _inferGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// PLAN.md п.3 (LLM-экстракция фактов): генерация во ВРЕМЕННОМ контексте от тех же весов.
+    /// История диалога и KV-кэш основной сессии не затрагиваются; ошибки/отмена здесь
+    /// не «отравляют» основной контекст.
+    /// </summary>
+    public async Task<string> GenerateIsolatedAsync(string systemPrompt, string userPrompt, int maxTokens, double temperature, CancellationToken cancellationToken)
+    {
+        await _inferGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        CancellationTokenSource? linked = null;
+        LLamaContext? isolatedContext = null;
+
+        try
+        {
+            if (!_isInitialized || _weights == null)
+                throw new InvalidOperationException("ChatBrain не инициализирован.");
+
+            linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            lock (_ctsLock) { _activeInference = linked; }
+
+            var ctxParams = new ModelParams(_settings.Llm.ChatModelPath)
+            {
+                ContextSize = (uint)Math.Clamp(_effectiveContextSize, 512, 1024),
+                BatchSize = _settings.Llm.BatchSize,
+                UBatchSize = _settings.Llm.BatchSize
+            };
+            isolatedContext = _weights.CreateContext(ctxParams);
+            var executor = new InteractiveExecutor(isolatedContext);
+
+            // ChatML вручную (как в GameBrainService) — сессия не используется.
+            var fullPrompt =
+                $"<|im_start|>system\n{systemPrompt}<|im_end|>\n" +
+                $"<|im_start|>user\n{userPrompt}<|im_end|>\n" +
+                "<|im_start|>assistant\n";
+
+            var inferenceParams = new InferenceParams
+            {
+                MaxTokens = Math.Max(16, maxTokens),
+                AntiPrompts = new[] { "<|im_end|>", "<|endoftext|>" }.ToList(),
+                SamplingPipeline = new DefaultSamplingPipeline { Temperature = (float)temperature }
+            };
+
+            var sb = new StringBuilder();
+            await foreach (var token in executor.InferAsync(fullPrompt, inferenceParams, linked.Token).ConfigureAwait(false))
+                sb.Append(token);
+
+            return ThinkingPolicy.StripThinking(sb.ToString()).Trim();
+        }
+        finally
+        {
+            lock (_ctsLock) { _activeInference = null; }
+            linked?.Dispose();
+            try { isolatedContext?.Dispose(); } catch { }
             _inferGate.Release();
         }
     }
@@ -171,17 +251,62 @@ public class BrainService : IBrainService
         return response;
     }
 
+    /// <summary>
+    /// PLAN.md п.2: обрезка истории по токенному бюджету, а не по фиксированным 4 сообщениям.
+    /// Сохраняем system + столько последних ходов, сколько влезает в контекст
+    /// (минус резерв под ответ). Последнюю пару сообщений не выкидываем никогда.
+    /// Бюджет: Llm:HistoryTokenBudget, 0 = авто от фактического размера контекста.
+    /// </summary>
     private void LimitHistory()
     {
         if (_session == null) return;
-        if (_session.History.Messages.Count > 5)
+        var messages = _session.History.Messages;
+        if (messages.Count <= 3) return;
+
+        var system = messages.FirstOrDefault(m => m.AuthorRole == AuthorRole.System);
+        var nonSystem = messages.Where(m => m.AuthorRole != AuthorRole.System).ToList();
+
+        int budget = _settings.Llm.HistoryTokenBudget > 0
+            ? _settings.Llm.HistoryTokenBudget
+            : Math.Max(256, _effectiveContextSize - Math.Max(32, _settings.Llm.MaxResponseTokens) - HistorySafetyMarginTokens);
+
+        int used = system != null ? CountTokens(system.Content) : 0;
+        var keep = new List<ChatHistory.Message>();
+
+        // От новых к старым: набираем ходы, пока хватает бюджета.
+        for (int i = nonSystem.Count - 1; i >= 0; i--)
         {
-            var sysMsg = _session.History.Messages.FirstOrDefault(m => m.AuthorRole == AuthorRole.System);
-            var recent = _session.History.Messages.Where(m => m.AuthorRole != AuthorRole.System).TakeLast(4).ToList();
-            _session.History.Messages.Clear();
-            if (sysMsg != null) _session.History.Messages.Add(sysMsg);
-            foreach (var msg in recent) _session.History.Messages.Add(msg);
+            var msg = nonSystem[i];
+            int cost = CountTokens(msg.Content) + 4; // служебные токены шаблона чата
+            bool isLastTurn = i >= nonSystem.Count - 2;
+            if (used + cost > budget && !isLastTurn && keep.Count > 0)
+                break;
+            keep.Add(msg);
+            used += cost;
         }
+
+        keep.Reverse();
+        if (keep.Count == nonSystem.Count) return;
+
+        messages.Clear();
+        if (system != null) messages.Add(system);
+        foreach (var msg in keep) messages.Add(msg);
+
+        _logger.LogInformation("История диалога: оставлено {Kept} сообщений (~{Tokens} токенов, бюджет {Budget})",
+            keep.Count, used, budget);
+    }
+
+    /// <summary>Точный подсчёт токенов токенизатором модели; при сбое — грубая оценка для кириллицы.</summary>
+    private int CountTokens(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        try
+        {
+            if (_weights != null)
+                return _weights.Tokenize(text, false, true, Encoding.UTF8).Length;
+        }
+        catch { /* токенизатор недоступен — оцениваем по символам */ }
+        return Math.Max(1, (text.Length + 1) / 2);
     }
 
     public async Task UnloadAsync(CancellationToken cancellationToken)

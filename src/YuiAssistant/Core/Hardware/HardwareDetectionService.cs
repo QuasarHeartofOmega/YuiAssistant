@@ -134,7 +134,8 @@ public class HardwareDetectionService : IHardwareDetectionService
         // === Бюджет VRAM: 70/30 или 50/50 в зависимости от занятости памяти ===
         var vramShare = Share(Gpu.VramFreeMb, Gpu.VramTotalMb, hw);
         var vramBudgetMb = (long)(freeVram * vramShare) - hw.VramReserveMb;
-        var maxAlloc = Gpu.IsLegacyAmd ? 1024L : 0L;
+        // PLAN.md п.6: legacy AMD (Polaris/Vega) — лимит одной аллокации ~1 ГБ, настраивается.
+        var maxAlloc = Gpu.IsLegacyAmd ? hw.LegacyAmdMaxAllocMb : 0L;
 
         var layers = info.RecommendGpuLayers(vramBudgetMb, ctx, batchSize, maxAlloc);
         string? note = null;
@@ -166,7 +167,8 @@ public class HardwareDetectionService : IHardwareDetectionService
         var detail =
             $"{scope} оффлоад {layers}/{info.BlockCount} слоёв, ctx={ctx}, " +
             $"VRAM free={freeVram} MiB, доля={vramShare:P0}, бюджет={vramBudgetMb} MiB, " +
-            $"KV={info.KvCacheMb(ctx):F0} MiB, compute≈{info.ComputeBufferEstimate(batchSize, ctx):F0} MiB";
+            $"KV={info.KvCacheMb(ctx):F0} MiB, compute≈{info.ComputeBufferEstimate(batchSize, ctx):F0} MiB" +
+            (Gpu.IsLegacyAmd ? $" (legacy AMD: лимит одной аллокации {maxAlloc} MiB, частичный оффлоад)" : "");
 
         return FitRam(new ModelLoadPlan(layers, ctx, note == null ? detail : note + "; " + detail), info, ctx, batchSize);
     }

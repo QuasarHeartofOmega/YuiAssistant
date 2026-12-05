@@ -1,10 +1,12 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -13,6 +15,7 @@ using System.Windows.Media;
 using YuiAssistant.Core.Logging;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
+using YuiAssistant.Services.Avatar;
 
 namespace YuiAssistant.UI.ViewModels;
 
@@ -24,6 +27,8 @@ public class MainViewModel : INotifyPropertyChanged
     private readonly IVoiceService _voiceService;
     private readonly IGameControlService _gameControl;
     private readonly IExecutorService _executorService;
+    private readonly IMemoryService _memory;
+    private readonly AvatarService _avatar;
     private readonly ILogger<MainViewModel> _logger;
     private readonly ISessionLogger _sessionLogger;
 
@@ -51,6 +56,7 @@ public class MainViewModel : INotifyPropertyChanged
         set
         {
             _assistantState = value;
+            _avatar.CurrentState = value; // аватар следует состоянию (PLAN.md п.8)
             UpdateStatusIndicators();
             OnPropertyChanged();
         }
@@ -84,12 +90,15 @@ public class MainViewModel : INotifyPropertyChanged
         set { _statusDotColor = value; OnPropertyChanged(); }
     }
 
-    private double _chatTemperature = 0.7;
+    private double _chatTemperature = 0.5; // PLAN.md п.7; перекрывается Llm:ChatTemperature
     public double ChatTemperature
     {
         get => _chatTemperature;
         set { _chatTemperature = value; OnPropertyChanged(); }
     }
+
+    /// <summary>Аватар с состояниями (PLAN.md п.8): биндинг ImageSource в MainWindow.</summary>
+    public AvatarService Avatar => _avatar;
 
     private int _ttsVolume = 100;
     public int TtsVolume
@@ -125,6 +134,9 @@ public class MainViewModel : INotifyPropertyChanged
         IVoiceService voiceService,
         IGameControlService gameControl,
         IExecutorService executorService,
+        IMemoryService memory,
+        AvatarService avatar,
+        IOptions<AppSettings> settings,
         ILogger<MainViewModel> logger,
         ISessionLogger sessionLogger)
     {
@@ -134,6 +146,9 @@ public class MainViewModel : INotifyPropertyChanged
         _voiceService = voiceService;
         _gameControl = gameControl;
         _executorService = executorService;
+        _memory = memory;
+        _avatar = avatar;
+        ChatTemperature = settings.Value.Llm.ChatTemperature;
         _logger = logger;
         _sessionLogger = sessionLogger;
 
@@ -260,9 +275,14 @@ public class MainViewModel : INotifyPropertyChanged
 
         try
         {
+            // Долговременная память (PLAN.md п.3): явная команда «запомни…» —
+            // детерминированно, без обращения к LLM.
+            if (await TryHandleRememberCommandAsync(userMessage))
+                return;
             await _orchestrator.SwapToChatAsync(_cts.Token);
 
-            string response = await _chatBrain.GenerateResponseAsync("", userMessage, ChatTemperature, _cts.Token);
+            var memoryContext = await BuildMemoryContextAsync(userMessage);
+            string response = await _chatBrain.GenerateResponseAsync(memoryContext, userMessage, ChatTemperature, _cts.Token);
 
             var (isCommand, command) = TryParseCommand(response);
             string finalResponse = response;
@@ -278,6 +298,10 @@ public class MainViewModel : INotifyPropertyChanged
             ChatHistory.Add(new ChatMessage { Role = "Юи", Message = finalResponse });
 
             _logger.LogInformation("AI_OUTPUT: {Message}", finalResponse);
+
+            // Краткосрочная память сессии + эвристики извлечения фактов (PLAN.md п.3).
+            await RememberTurnAsync(userMessage, finalResponse);
+
             AssistantState = AssistantState.Talking;
 
             await _voiceService.SpeakAsync(finalResponse, _cts.Token);
@@ -293,6 +317,121 @@ public class MainViewModel : INotifyPropertyChanged
             if (IsMicActive) _voiceService.StartContinuousListening();
             _sendGate.Release();
         }
+    }
+
+    // ==========================================
+    // ДОЛГОВРЕМЕННАЯ ПАМЯТЬ (PLAN.md, п.3 — базовая интеграция)
+    // ==========================================
+
+    private static readonly Regex RememberCommandRegex = new(
+        @"^\s*(?:запомни|запомнить|remember)\b\s*[:,]?\s*(?:что|that)?\s*(?<fact>.+)$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
+    private static readonly (Regex Pattern, string Prefix)[] FactPatterns =
+    {
+        (new Regex(@"\bменя зовут\s+(.+)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Имя пользователя: "),
+        (new Regex(@"\bя живу в\s+(.+)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Пользователь живёт в: "),
+        (new Regex(@"\bя из\s+(.+)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Пользователь из: "),
+        (new Regex(@"\bя люблю\s+(.+)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Пользователь любит: "),
+        (new Regex(@"\bмне нравится\s+(.+)", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Пользователю нравится: "),
+    };
+
+    /// <summary>«Запомни, что…» / «remember that…» — сохраняем факт и подтверждаем голосом, без LLM.</summary>
+    private async Task<bool> TryHandleRememberCommandAsync(string userMessage)
+    {
+        var match = RememberCommandRegex.Match(userMessage);
+        if (!match.Success) return false;
+
+        var fact = match.Groups["fact"].Value.Trim().TrimEnd('.', '!');
+        if (fact.Length == 0) return false;
+
+        try
+        {
+            await _memory.AppendLongTermFactAsync(fact, _cts.Token);
+            _logger.LogInformation("Долговременная память: факт сохранён — {Fact}", fact);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Не удалось сохранить факт в долговременную память");
+            ChatHistory.Add(new ChatMessage { Role = "Ошибка", Message = "Не удалось сохранить факт в память." });
+            return true;
+        }
+
+        var confirmation = $"Запомнила: {fact}";
+        ChatHistory.Add(new ChatMessage { Role = "Юи", Message = confirmation });
+        AssistantState = AssistantState.Talking;
+        await _voiceService.SpeakAsync(confirmation, _cts.Token);
+        return true;
+    }
+
+    /// <summary>Релевантные факты из памяти → дополнительный системный контекст для мозга.</summary>
+    private async Task<string> BuildMemoryContextAsync(string userMessage)
+    {
+        try
+        {
+            var facts = await _memory.RetrieveFactsAsync(userMessage, 3, _cts.Token);
+            if (facts.Count == 0) return string.Empty;
+
+            _logger.LogInformation("Долговременная память: подобрано {Count} факт(ов) для контекста", facts.Count);
+            return "Известные факты из долговременной памяти (используй, если они относятся к вопросу):\n- " +
+                   string.Join("\n- ", facts);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось получить факты из памяти — продолжаем без них");
+            return string.Empty;
+        }
+    }
+
+    /// <summary>После ответа: краткосрочная память сессии + значимые факты по эвристикам.</summary>
+    private async Task RememberTurnAsync(string userMessage, string assistantResponse)
+    {
+        try
+        {
+            await _memory.SaveShortTermAsync("last_user_message", userMessage, _cts.Token);
+            await _memory.SaveShortTermAsync("last_assistant_response", assistantResponse, _cts.Token);
+
+            var fact = TryExtractFact(userMessage);
+            if (fact != null)
+            {
+                await _memory.AppendLongTermFactAsync(fact, _cts.Token);
+                _logger.LogInformation("Долговременная память: извлечён факт — {Fact}", fact);
+            }
+
+            // PLAN.md п.3 (LLM-экстракция): фоном, чтобы не задерживать TTS и следующий ввод.
+            // Инференс сериализуется с чатом через гейт мозга; отмена при выходе приложения.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var saved = await _memory.ExtractAndStoreFactsAsync(userMessage, assistantResponse, _cts.Token);
+                    if (saved > 0)
+                        _logger.LogInformation("Долговременная память: LLM-экстракция сохранила {Count} факт(ов)", saved);
+                }
+                catch (OperationCanceledException) { /* выход приложения */ }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Фоновая LLM-экстракция фактов не удалась");
+                }
+            }, _cts.Token);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось обновить память после ответа");
+        }
+    }
+
+    private static string? TryExtractFact(string userMessage)
+    {
+        var text = userMessage.Trim().TrimEnd('.', '!', '?');
+        foreach (var (pattern, prefix) in FactPatterns)
+        {
+            var match = pattern.Match(text);
+            var value = match.Success ? match.Groups[1].Value.Trim() : string.Empty;
+            if (value.Length > 1)
+                return prefix + value;
+        }
+        return null;
     }
 
     private void CopyLastResponse()

@@ -85,8 +85,14 @@ public sealed class GgufModelInfo
         if (BlockCount <= 0 || BytesPerLayer <= 0)
             return 0;
 
-        if (maxSingleAllocMb > 0 && TokenEmbeddingBytes > maxSingleAllocMb * 1024L * 1024L)
-            return 0; // token_embd не влезает в одну аллокацию — GPU-оффлоад невозможен
+        if (maxSingleAllocMb > 0)
+        {
+            var limitBytes = maxSingleAllocMb * 1024L * 1024L;
+            if (TokenEmbeddingBytes > limitBytes)
+                return 0; // token_embd не влезает в одну аллокацию — GPU-оффлоад невозможен
+            if (MaxTensorBytes > limitBytes)
+                return 0; // PLAN.md п.6: любой тензор больше лимита одной аллокации (legacy AMD)
+        }
 
         if (budgetMb <= 0) return 0;
 
