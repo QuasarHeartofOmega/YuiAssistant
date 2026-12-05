@@ -1,5 +1,7 @@
-# Visual Studio
+# Visual Studio / Rider / VS Code
 .vs/
+.idea/
+.vscode/
 
 # Компиляция
 bin/
@@ -17,3 +19,7 @@ packages/
 *.dll
 *.exe
 *.pdb
+
+# Артефакты времени выполнения (генерируются рядом с exe; на случай запуска из корня)
+Logs/
+long_term_memory.json
