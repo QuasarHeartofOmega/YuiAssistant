@@ -33,3 +33,14 @@ public enum ActionType
     UseItem,
     Wait
 }
+
+/// <summary>
+/// Нативный бэкенд llama.cpp. Auto = CUDA12 (NVIDIA) → Vulkan (AMD/Intel) → CPU.
+/// </summary>
+public enum AiBackend
+{
+    Auto,
+    Cpu,
+    Cuda12,
+    Vulkan
+}

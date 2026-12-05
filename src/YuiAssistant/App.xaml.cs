@@ -4,6 +4,7 @@ using System.Windows;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using YuiAssistant.Core.Brain;
 using YuiAssistant.Core.Executor;
 using YuiAssistant.Core.Hardware;
@@ -27,6 +28,9 @@ public partial class App : Application
     private ServiceProvider? _serviceProvider;
     private TrayService? _trayService;
     private CustomFileLoggerProvider? _fileLoggerProvider;
+    private CancellationTokenSource? _appCts;
+    private IGameControlService? _gameControl;
+    private volatile GameVisionDto? _latestVision;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -35,6 +39,14 @@ public partial class App : Application
         var services = new ServiceCollection();
         ConfigureServices(services);
         _serviceProvider = services.BuildServiceProvider();
+
+        // Выбор бэкенда llama.cpp (CUDA12/Vulkan/CPU) и загрузка нативных библиотек —
+        // строго ДО первого обращения к API LLamaSharp (иначе резолвер не перехватить).
+        _serviceProvider.GetRequiredService<IHardwareDetectionService>().InitializeBackend();
+
+        // HTTP-мост с модом Minecraft: /vision, /state → GameBrain → /action (см. docs/MOD-API.md).
+        _appCts = new CancellationTokenSource();
+        StartGameBridge(_serviceProvider, _appCts.Token);
 
         _trayService = _serviceProvider.GetRequiredService<TrayService>();
         _trayService.Initialize(() => Shutdown());
@@ -84,8 +96,60 @@ public partial class App : Application
         services.AddTransient<MainViewModel>();
     }
 
+    /// <summary>
+    /// Игровой цикл: мод шлёт /vision и /state; по каждому /state ставим в очередь
+    /// оркестратора решение GameBrain (Low-приоритет, чтобы не перебивать голосовые команды),
+    /// результат кладём в /action для polling'а модом.
+    /// </summary>
+    private void StartGameBridge(ServiceProvider provider, CancellationToken ct)
+    {
+        var logger = provider.GetRequiredService<ILogger<App>>();
+        var orchestrator = provider.GetRequiredService<IOrchestratorService>();
+        var gameBrain = provider.GetRequiredService<IGameBrainService>();
+        var settings = provider.GetRequiredService<IOptions<AppSettings>>().Value;
+        _gameControl = provider.GetRequiredService<IGameControlService>();
+
+        _gameControl.OnVisionReceived += vision => _latestVision = vision;
+
+        _gameControl.OnStateReceived += state =>
+        {
+            _ = orchestrator.EnqueueAsync<object?>(async token =>
+            {
+                try
+                {
+                    await orchestrator.SwapToGameAsync(token).ConfigureAwait(false);
+                    var action = await gameBrain.DecideActionAsync(
+                        _latestVision ?? new GameVisionDto(), state, settings.Game.Goal, token).ConfigureAwait(false);
+                    if (action != null)
+                        await _gameControl!.SendActionAsync(action, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { /* выход приложения */ }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Ошибка игрового цикла (state → GameBrain → action)");
+                }
+                return null;
+            }, QueuePriority.Low, ct);
+        };
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _gameControl.StartListeningAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "GameControl HTTP listener остановился");
+            }
+        }, ct);
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        _appCts?.Cancel();
+        _gameControl?.Dispose();
+        _appCts?.Dispose();
         _fileLoggerProvider?.Dispose();
         _trayService?.Dispose();
         _serviceProvider?.Dispose();

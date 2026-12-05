@@ -12,13 +12,16 @@
 - 🗣️ **Русский синтез речи** через sherpa-onnx (Piper VITS, голос `ru_RU-denis`).
 - 🧠 **Два «мозга» с горячим переключением** (`OrchestratorService`, очередь с приоритетами):
   - **Chat** — Qwen2.5-1.5B-Instruct: разговоры, команды, PowerShell-автоматизация;
-  - **Game** — Qwen2.5-Coder-3B-Instruct: принятие решений в Minecraft поStructured-состоянию от мода.
-- 🎮 **Игровой мост**: HTTP-слушатель на `localhost:8080` принимает «зрение» и состояние игры от мода Minecraft и отправляет обратно действия (Move, Mine, Place, Craft, Attack, UseItem, Wait).
+  - **Game** — Qwen2.5-Coder-3B-Instruct: принятие решений в Minecraft по структурированному состоянию от мода.
+- 🎮 **Игровой мост**: HTTP-слушатель на `localhost:8080` принимает «зрение» и состояние игры от мода Minecraft и отправляет обратно действия (Move, Mine, Place, Craft, Attack, UseItem, Wait). Контракт для разработчика мода: **[docs/MOD-API.md](docs/MOD-API.md)**.
+- ⚡ **Бэкенды llama.cpp: CUDA 12 / Vulkan / CPU** с автовыбором и честным фолбэком (порт реализации из [AITradingSystem](https://github.com/QuasarHeartofOmega/AITradingSystem)): NVIDIA → CUDA, AMD/Intel → Vulkan, иначе CPU; проверка драйверов и пробная загрузка DLL до старта модели.
+- 📊 **Бюджет памяти 70/30–50/50**: автоподбор GPU-слоёв и контекста под *свободную* VRAM/RAM (GGUF-метаданные читаются без загрузки весов). Система простаивает — ассистент берёт 70% свободного; память занята играми — 50%, плюс резерв. OOM-ретраи (слои ×0.7, ctx/2) и явный CPU-фолбэк.
+- 🚫 **Thinking выключен по умолчанию** (`/no_think` + вырезание `<think>`-блоков, как в AITradingSystem) — быстрый ответ без длинных раздумий; включается `Llm:EnableThinking`.
 - ⚙️ **Исполнение PowerShell-скриптов** с валидацией через `SafetyService` (белый список символов / чёрный список команд).
 - 💾 **Память**: долговременные факты в `long_term_memory.json` рядом с исполняемым файлом.
 - 🖼️ **Аватар с состояниями**: Idle / Listening / Thinking / Talking / Gaming / Error + визуализатор аудио.
 - 📌 **Системный трей**, Fluent-интерфейс на [WPF-UI](https://github.com/lepoco/wpfui), посессионные файловые логи в `Logs/`.
-- 🖥️ **Детект железа**: авто-выгрузка слоёв LLM на GPU (OpenCL, тестировалось на RX 590 8GB) либо принудительный CPU-режим.
+- 🖥️ **Детект железа**: nvidia-smi / vulkaninfo / WMI + уточнение VRAM изнутри llama.cpp; учёт лимита аллокаций ~1 ГБ на старых AMD (Polaris/Vega, RX 4xx/5xx).
 
 ## Структура репозитория
 
@@ -29,20 +32,21 @@ YuiAssistant/
 ├── LICENSE                      # PolyForm Noncommercial 1.0.0
 ├── docs/
 │   ├── ARCHITECTURE.md          # устройство и потоки данных
+│   ├── MOD-API.md               # JSON-контракт HTTP-моста для мода Minecraft
 │   └── MODELS.md                # где взять модели и куда положить
 └── src/
     └── YuiAssistant/
         ├── YuiAssistant.csproj
-        ├── App.xaml(.cs)        # точка входа, DI-контейнер, конфигурация
+        ├── App.xaml(.cs)        # точка входа, DI-контейнер, игровой мост
         ├── Interfaces/          # контракты сервисов
         ├── Models/              # DTO и enum'ы (состояния, действия, настройки)
         ├── Core/                # бизнес-логика
-        │   ├── Brain/           # Chat- и Game-мозги (LLamaSharp)
+        │   ├── Brain/           # Chat- и Game-мозги (LLamaSharp), thinking-политика, OOM-ретраи
         │   ├── Orchestrator/    # очередь задач, переключение мозгов
         │   ├── Executor/        # исполнение PowerShell
         │   ├── Safety/          # валидация скриптов
         │   ├── Memory/          # долговременная память
-        │   ├── Hardware/        # детект GPU/CPU
+        │   ├── Hardware/        # детект GPU/RAM, бэкенды CUDA/Vulkan/CPU, бюджет памяти
         │   └── Logging/         # файловый логгер
         ├── Services/            # периферия
         │   ├── Voice/           # микрофон, VAD, Vosk/Whisper, TTS
@@ -60,8 +64,8 @@ YuiAssistant/
 
 - Windows 10/11 x64
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (сборка) — приложение публикуется self-contained
-- Микрофон; ~4 ГБ RAM минимум, GPU с OpenCL опционально
-- Для игрового режима — клиент Minecraft с модом-мостом (в этот репозиторий не входит)
+- Микрофон; ~4 ГБ RAM минимум; GPU опционально: NVIDIA (CUDA 12) или AMD/Intel (Vulkan)
+- Для игрового режима — клиент Minecraft с модом-мостом (в этот репозиторий не входит, см. [docs/MOD-API.md](docs/MOD-API.md))
 
 ## Быстрый старт
 
@@ -89,17 +93,42 @@ YuiAssistant/
 | Секция | Параметр | По умолчанию | Назначение |
 |---|---|---|---|
 | `Llm` | `ChatModelPath` / `GameModelPath` | `ModelsData/…gguf` | пути к GGUF-моделям |
-| `Llm` | `ContextSize`, `BatchSize` | 2048 / 2048 | параметры инференса |
+| `Llm` | `ContextSize`, `BatchSize` | 2048 / 512 | параметры инференса (могут урезаться под бюджет памяти) |
+| `Llm` | `EnableThinking` | `false` | режим рассуждений модели (выключен ради скорости) |
 | `Voice` | `VoskModelPath`, `WhisperModelPath`, `SherpaTtsModelPath` | `ModelsData/…` | пути к голосовым моделям |
 | `Voice` | `VadRmsThreshold`, `VadZeroCrossingThreshold` | 0.02 / 150 | чувствительность VAD |
 | `Game` | `HttpPort` | 8080 | порт моста с модом Minecraft |
 | `Game` | `StateUpdateIntervalMs` | 5000 | период обновления состояния игры |
-| `Hardware` | `GpuLayerCount` | 20 | сколько слоёв LLM выгружать на GPU |
-| `Hardware` | `ForceCpu` | `true` | принудительный CPU-режим |
+| `Game` | `Goal` | «Выживай, исследуй…» | текущая цель Game-мозга |
+| `Hardware` | `Backend` | `Auto` | `Auto` / `Cpu` / `Cuda12` / `Vulkan` |
+| `Hardware` | `ForceCpu` | `false` | принудительный CPU-режим |
+| `Hardware` | `AutoFitGpu` | `true` | автоподбор слоёв/контекста под бюджет памяти |
+| `Hardware` | `GpuLayerCount` | `-1` | ручное число GPU-слоёв при `AutoFitGpu=false` (-1 = все) |
+| `Hardware` | `MemoryShareIdle` / `MemoryShareBusy` | 0.7 / 0.5 | доля свободной VRAM/RAM: 70/30 при простое, 50/50 под нагрузкой |
+| `Hardware` | `IdleThreshold` | 0.7 | порог «система простаивает» (доля свободной памяти) |
+| `Hardware` | `VramReserveMb` / `RamReserveMb` | 512 / 2048 | резерв памяти сверх доли — под систему и игры |
+| `Hardware` | `MinGpuLayers` | 6 | меньше слоёв в бюджет — честный CPU-режим |
+| `Hardware` | `Threads` | 0 | потоки CPU-инференса (0 = половина ядер) |
+
+### Бэкенды GPU при сборке
+
+Нативные DLL llama.cpp раскладываются в вывод: корень — CPU, `cuda12\` — NVIDIA, `vulkan\` — AMD/Intel.
+По умолчанию тянутся все (~300 МБ); состав можно урезать:
+
+```powershell
+dotnet build -p:LlamaGpuBackends=vulkan   # только AMD/Intel + CPU
+dotnet build -p:LlamaGpuBackends=cuda12   # только NVIDIA + CPU
+dotnet build -p:LlamaGpuBackends=none     # только CPU (~40 МБ)
+dotnet build -p:LlamaCpuAvxLevel=noavx    # очень старый CPU без AVX2
+```
+
+Выбор бэкенда в рантайме — `Hardware:Backend` (`Auto`: CUDA → Vulkan → CPU, с проверкой драйверов
+и пробной загрузкой DLL). Смена бэкенда требует перезапуска приложения.
 
 ## Документация
 
 - [Архитектура](docs/ARCHITECTURE.md) — слои, DI, поток «голос → мозг → действие».
+- [API мода Minecraft](docs/MOD-API.md) — JSON-контракт `/vision`, `/state`, `/action`.
 - [Модели](docs/MODELS.md) — что уже в комплекте, что скачать, лицензии моделей.
 
 ## Лицензия
@@ -110,4 +139,3 @@ YuiAssistant/
 Коммерческое использование требует отдельного разрешения правообладателя.
 
 ML-модели в `ModelsData/` и NuGet-зависимости имеют собственные лицензии — см. [docs/MODELS.md](docs/MODELS.md).
-

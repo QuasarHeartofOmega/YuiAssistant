@@ -25,6 +25,7 @@ public class GameBrainService : IGameBrainService
         "Если данных недостаточно или цель недоступна - используй Wait.";
 
     private readonly AppSettings _settings;
+    private readonly IHardwareDetectionService _hardware;
     private readonly ILogger<GameBrainService> _logger;
 
     private readonly SemaphoreSlim _stateGate = new(1, 1);
@@ -41,9 +42,10 @@ public class GameBrainService : IGameBrainService
 
     public double CurrentTokensPerSecond { get; private set; }
 
-    public GameBrainService(IOptions<AppSettings> settings, ILogger<GameBrainService> logger)
+    public GameBrainService(IOptions<AppSettings> settings, IHardwareDetectionService hardware, ILogger<GameBrainService> logger)
     {
         _settings = settings.Value;
+        _hardware = hardware;
         _logger = logger;
     }
 
@@ -57,15 +59,16 @@ public class GameBrainService : IGameBrainService
 
             ReleaseCore();
 
-            var parameters = new ModelParams(_settings.Llm.GameModelPath)
-            {
-                ContextSize = 2048,
-                BatchSize = 512,
-                GpuLayerCount = _settings.Hardware.ForceCpu ? 0 : _settings.Hardware.GpuLayerCount
-            };
+            // Планировщик нагрузки: бюджет VRAM/RAM (70/30–50/50) + бэкенд CUDA/Vulkan/CPU.
+            var plan = _hardware.PlanModelLoad(
+                _settings.Llm.GameModelPath, _settings.Llm.ContextSize, _settings.Llm.BatchSize);
+            if (plan.Note != null)
+                _logger.LogInformation("GameBrain load plan: {Note}", plan.Note);
 
-            _weights = LLamaWeights.LoadFromFile(parameters);
-            _context = _weights.CreateContext(parameters);
+            var (weights, context, _) = LlmLoadHelper.LoadWithRetries(
+                _settings.Llm.GameModelPath, plan, _settings, _logger, "GameBrain");
+            _weights = weights;
+            _context = context;
             _executor = new InteractiveExecutor(_context);
 
             _isPoisoned = false;
@@ -111,8 +114,9 @@ public class GameBrainService : IGameBrainService
 
             string payload = JsonSerializer.Serialize(new { vision, state, currentGoal });
 
+            var systemPrompt = ThinkingPolicy.ApplyToSystemPrompt(SystemPrompt, _settings.Llm.EnableThinking);
             string fullPrompt =
-                $"<|im_start|>system\n{SystemPrompt}<|im_end|>\n" +
+                $"<|im_start|>system\n{systemPrompt}<|im_end|>\n" +
                 $"<|im_start|>user\n{payload}<|im_end|>\n" +
                 "<|im_start|>assistant";
 
@@ -141,7 +145,8 @@ public class GameBrainService : IGameBrainService
             double seconds = (DateTime.UtcNow - start).TotalSeconds;
             CurrentTokensPerSecond = seconds > 0 ? tokens / seconds : 0;
 
-            string clean = sb.ToString().Trim();
+            // Вырезаем раздумья до поиска JSON (в <think> могут быть фигурные скобки).
+            string clean = ThinkingPolicy.StripThinking(sb.ToString()).Trim();
             int first = clean.IndexOf('{');
             int last = clean.LastIndexOf('}');
 
@@ -246,6 +251,9 @@ public class GameBrainService : IGameBrainService
         }
 
         _stateGate.Dispose();
+        _inferGate.Dispose();
+    }
+}te.Dispose();
         _inferGate.Dispose();
     }
 }
