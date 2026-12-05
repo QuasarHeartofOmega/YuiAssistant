@@ -63,7 +63,10 @@ public static class LlmLoadHelper
                 weights = LLamaWeights.LoadFromFile(parameters);
                 var context = weights.CreateContext(parameters);
 
-                if (GgmlNative.OutOfMemoryDetected || GgmlNative.CpuFallbackDetected)
+                // Фолбэк на CPU — проблема, только если мы просили GPU (attemptLayers > 0).
+                // При намеренной загрузке на CPU (attemptLayers == 0) это ожидаемо, не ошибка.
+                var cpuFallbackIsFailure = attemptLayers > 0 && GgmlNative.CpuFallbackDetected;
+                if (GgmlNative.OutOfMemoryDetected || cpuFallbackIsFailure)
                 {
                     logger.LogWarning("{Brain}: нативный лог сообщил OOM/CPU-fallback ({Stats})",
                         brainName, GgmlNative.StatsSummary());

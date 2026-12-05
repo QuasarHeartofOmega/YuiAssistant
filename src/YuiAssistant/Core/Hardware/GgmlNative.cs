@@ -297,7 +297,12 @@ public static class GgmlNative
                 _totalLayers = int.Parse(offload.Groups[2].Value, CultureInfo.InvariantCulture);
             }
 
-            if (line.Contains("using CPU instead", StringComparison.OrdinalIgnoreCase))
+            // «using CPU instead» встречается и в безобидном сообщении про буфер:
+            //   «... cannot be used with preferred buffer type CPU_REPACK, using CPU instead».
+            // Это оптимизация типа буфера, а НЕ фолбэк GPU→CPU — исключаем такие строки,
+            // иначе успешная загрузка на CPU ошибочно считается провалом.
+            if (line.Contains("using CPU instead", StringComparison.OrdinalIgnoreCase) &&
+                !line.Contains("buffer type", StringComparison.OrdinalIgnoreCase))
                 _cpuFallbackDetected = true;
 
             if (line.Contains("out of memory", StringComparison.OrdinalIgnoreCase) ||

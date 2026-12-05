@@ -110,9 +110,29 @@
 		<None Update="Config\appsettings.json">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
-		<None Update="ModelsData\**\*">
+		<!-- Assets (аватары, иконки) копируются в папку билда как отдельные файлы. -->
+		<None Update="Assets\**\*">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 	</ItemGroup>
+
+	<!--
+	  ModelsData: копируем ТОЛЬКО файлы, которых ещё нет в выходном каталоге.
+	  Уже существующие файлы (например, скачанные вручную модели) НЕ перезаписываются
+	  даже при пересборке — в отличие от CopyToOutputDirectory=PreserveNewest.
+	-->
+	<Target Name="CopyModelsDataIfMissing" AfterTargets="Build">
+		<ItemGroup>
+			<_ModelsDataSrc Include="ModelsData\**\*" />
+			<_ModelsDataMissing Include="@(_ModelsDataSrc)"
+			                    Condition="!Exists('$(OutDir)ModelsData\%(RecursiveDir)%(Filename)%(Extension)')" />
+		</ItemGroup>
+		<Copy SourceFiles="@(_ModelsDataMissing)"
+		      DestinationFiles="@(_ModelsDataMissing->'$(OutDir)ModelsData\%(RecursiveDir)%(Filename)%(Extension)')"
+		      SkipUnchangedFiles="true" />
+		<Message Importance="high"
+		         Text="ModelsData: добавлены новые файлы: @(_ModelsDataMissing->'%(Filename)%(Extension)', ', ') (существующие не перезаписаны)"
+		         Condition="'@(_ModelsDataMissing)' != ''" />
+	</Target>
 
 </Project>
