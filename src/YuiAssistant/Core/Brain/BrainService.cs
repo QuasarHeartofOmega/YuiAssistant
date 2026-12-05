@@ -198,8 +198,8 @@ public class BrainService : IBrainService
             var ctxParams = new ModelParams(_settings.Llm.ChatModelPath)
             {
                 ContextSize = (uint)Math.Clamp(_effectiveContextSize, 512, 1024),
-                BatchSize = _settings.Llm.BatchSize,
-                UBatchSize = _settings.Llm.BatchSize
+                BatchSize = (uint)Math.Max(32, _settings.Llm.BatchSize),
+                UBatchSize = (uint)Math.Max(32, _settings.Llm.BatchSize)
             };
             isolatedContext = _weights.CreateContext(ctxParams);
             var executor = new InteractiveExecutor(isolatedContext);
