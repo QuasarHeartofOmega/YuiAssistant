@@ -1,0 +1,192 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using YuiAssistant.Models;
+
+namespace YuiAssistant.Core.Context;
+
+/// <summary>
+/// P0.3 п.4: общая шина контекста между мозгами. До неё Chat и Game жили раздельно:
+/// голос не мог сменить цель игры, а Chat-мозг не знал, чем агент занят.
+///
+/// Шина хранит: текущую цель (меняется голосом), паузу, последние события агента,
+/// свежесть зрения, факт игровой сессии и режим резидентности. Запись — из оркестатора,
+/// игрового моста и UI; чтение — обоими мозгами. Событие Changed уведомляет UI.
+/// Потокобезопасна:чтение и запись под одним замком, наружу отдаются снимки.
+/// </summary>
+public sealed class ContextBus
+{
+    /// <summary>Сколько последних событий агента держим для Chat-мозга.</summary>
+    public const int MaxEvents = 5;
+
+    private readonly object _gate = new();
+    private readonly LinkedList<string> _events = new();
+    private readonly ILogger<ContextBus> _logger;
+    private string _goal;
+    private bool _paused;
+    private ResidencyMode _residency = ResidencyMode.Swap;
+    private DateTime? _lastVisionUtc;
+    private DateTime? _sessionStartedUtc;
+
+    /// <summary>Любое изменение контекста (UI обновляет статус/цель).</summary>
+    public event Action? Changed;
+
+    public ContextBus(IOptions<AppSettings> settings, ILogger<ContextBus> logger)
+    {
+        _goal = settings.Value.Game.Goal;
+        _logger = logger;
+    }
+
+    public string CurrentGoal { get { lock (_gate) return _goal; } }
+    public bool IsPaused { get { lock (_gate) return _paused; } }
+    public ResidencyMode Residency { get { lock (_gate) return _residency; } }
+    public bool GameSessionActive { get { lock (_gate) return _sessionStartedUtc.HasValue; } }
+    public DateTime? LastVisionUtc { get { lock (_gate) return _lastVisionUtc; } }
+
+    public IReadOnlyList<string> RecentEvents
+    {
+        get { lock (_gate) return _events.ToArray(); }
+    }
+
+    /// <summary>Голос/модуль меняет цель. Пустая цель игнорируется.</summary>
+    public bool SetGoal(string? goal, string source)
+    {
+        if (string.IsNullOrWhiteSpace(goal)) return false;
+        lock (_gate)
+        {
+            if (string.Equals(_goal, goal.Trim(), StringComparison.Ordinal)) return false;
+            _goal = goal.Trim();
+            _paused = false;
+            _events.AddLast($"цель: {_goal} ({source})");
+            Trim();
+        }
+        _logger.LogInformation("ContextBus: цель обновлена ({Source}): {Goal}", source, goal);
+        Changed?.Invoke();
+        return true;
+    }
+
+    public bool Pause(string reason)
+    {
+        lock (_gate)
+        {
+            if (_paused) return false;
+            _paused = true;
+            _events.AddLast("пауза: " + reason);
+            Trim();
+        }
+        _logger.LogInformation("ContextBus: игра на паузе ({Reason})", reason);
+        Changed?.Invoke();
+        return true;
+    }
+
+    public bool Resume(string reason)
+    {
+        lock (_gate)
+        {
+            if (!_paused) return false;
+            _paused = false;
+            _events.AddLast("продолжение: " + reason);
+            Trim();
+        }
+        _logger.LogInformation("ContextBus: игра продолжена ({Reason})", reason);
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Событие агента для Chat-мозга («нашла железо», «умерла», «крафтит кирку»).</summary>
+    public void NoteEvent(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        lock (_gate)
+        {
+            _events.AddLast(text.Trim());
+            Trim();
+        }
+        Changed?.Invoke();
+    }
+
+    public void NoteVision()
+    {
+        lock (_gate) { _lastVisionUtc = DateTime.UtcNow; }
+    }
+
+    /// <summary>Первый /state игровой сессии: true только один раз за сессию.</summary>
+    public bool NoteGameSession()
+    {
+        lock (_gate)
+        {
+            if (_sessionStartedUtc.HasValue) return false;
+            _sessionStartedUtc = DateTime.UtcNow;
+            _events.AddLast("игровая сессия начата");
+            Trim();
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
+    public bool SetResidency(ResidencyMode mode)
+    {
+        lock (_gate)
+        {
+            if (_residency == mode) return false;
+            _residency = mode;
+        }
+        _logger.LogInformation("ContextBus: резидентность {Mode}", mode);
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>Зрение устарело (P0.3: свежесть vision) — в промпт уходит явная пометка.</summary>
+    public bool IsVisionStale(int ttlMs)
+    {
+        lock (_gate)
+        {
+            if (!_lastVisionUtc.HasValue) return true;
+            return (DateTime.UtcNow - _lastVisionUtc.Value).TotalMilliseconds > Math.Max(500, ttlMs);
+        }
+    }
+
+    /// <summary>Дополнение к контексту Chat-мозга: цель, пауза, чем занят агент.</summary>
+    public string BuildChatContext()
+    {
+        string goal; bool paused; string[] events; ResidencyMode mode; bool session;
+        lock (_gate)
+        {
+            goal = _goal; paused = _paused; events = _events.ToArray(); mode = _residency;
+            session = _sessionStartedUtc.HasValue;
+        }
+        if (!session && events.Length == 0) return string.Empty;
+
+        var sb = new StringBuilder();
+        sb.Append("[Игра] цель: ").Append(goal);
+        sb.Append(paused ? " (ПАУЗА по команде пользователя)" : " (агент работает)");
+        sb.Append("; резидентность: ").Append(mode);
+        if (events.Length > 0) sb.Append("; последние события: ").Append(string.Join(" | ", events));
+        sb.Append(". Если пользователь просит сменить цель/остановить/продолжить игру — верни JSON ")
+          .Append("{\"action\":\"game_goal\",\"goal\":\"...\"} либо {\"action\":\"game_pause\"} / {\"action\":\"game_resume\"}.");
+        return sb.ToString();
+    }
+
+    /// <summary>Дополнительные поля payload игрового решения (цель/пауза/события/свежесть зрения).</summary>
+    public object BuildGameExtras(int visionTtlMs)
+    {
+        lock (_gate)
+        {
+            return new
+            {
+                paused = _paused,
+                recentEvents = _events.ToArray(),
+                visionStale = !_lastVisionUtc.HasValue ||
+                              (DateTime.UtcNow - _lastVisionUtc.Value).TotalMilliseconds > Math.Max(500, visionTtlMs)
+            };
+        }
+    }
+
+    private void Trim()
+    {
+        while (_events.Count > MaxEvents) _events.RemoveFirst();
+    }
+}
