@@ -222,3 +222,61 @@ curl http://localhost:8080/action
 * `reasoning` в `/action` объясняет, почему модель выбрала действие.
 * Если всегда приходит `Wait` с `reasoning: "Ошибка модели"` — смотрите лог: скорее всего
   не скачаны GGUF-модели (см. [MODELS.md](MODELS.md)) или не хватило памяти.
+
+---
+
+# MOD-API v2 (P1.1)
+
+Транспорт прежний: loopback HTTP на порту из `Game:HttpPort`. **Все `/v2/*` требуют заголовок
+`X-Yui-Token`** — он генерируется при старте ассистента и пишется в лог строкой
+`MOD-API v2 готов. X-Yui-Token=…`; можно задать явно через `Game:AuthToken`.
+Запрос без верного токена получает `401`. Эндпоинты v1 (`/state`, `/vision`, `/action`)
+сохранены на переходный период.
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| POST | `/v2/hello` | Рукопожатие: `mod_version`, `api_version`, `block_registry`, `item_registry` (`int ↔ minecraft:...`), `skills[]`, `world_id` |
+| POST | `/v2/state` | Расширенное состояние, триггер решения (coalescing на стороне ассистента) |
+| POST | `/v2/vision` | Семантическое зрение + сырые данные |
+| POST | `/v2/event` | Событие: немедленная побудка стратега вне таймера |
+| GET | `/v2/actions` | Массив queued-навыков `{id, skill, params, priority, ttl_ms, reasoning}` |
+| POST | `/v2/result` | `{id, status, reason, progress, delta}`; status: done / failed / cancelled / progress |
+| POST | `/v2/control` | `{command: pause|resume|cancel, group}` |
+
+## `/v2/state`
+`hp, max_hp, food, armor, xp_level, effects[{id,duration}], equipped{main,off,armor[]}`,
+`pos[3]`, **`inv[{slot,id,name,count,durability}]`** (count и прочность обязательны — иначе
+крафт и еда вслепую), `dimension, biome, time_of_day, light_level, weather,
+on_ground/in_water/in_lava, velocity[3], bed_spawn_pos, world_id, timestamp`.
+
+## `/v2/vision`
+`raycast{name,pos,dist}`, `entities[{type,hp,is_hostile,distance,equipment,rel}]`,
+**`valuable_blocks[{name,pos,dist}]`** (до 10), `dangers[]` (лава/обрыв/крипер),
+`structures[{name,pos,dist}]`, опционально `voxel_grid` 9×9×9 (`voxel_size: 9`) только по
+запросу, `timestamp`. Ассистент проверяет свежесть по `Game:VisionTtlMs`.
+
+**Принцип: LLM понимает текст, а не воксели.** Мод делает дешёвую предобработку, ассистент
+собирает сцену словами (`SceneNarrator`), например:
+
+```
+Позиция [102,64,-37], день, свет 14. HP 18/20, еда 16/20, в руке каменная кирка (прочн. 40%).
+В прицеле: iron_ore [104,63,-35], 3.2 блока. Рядом: iron_ore [103,62,-36] 4.1б.
+Опасности: зомби в 7 блоках сзади, лава в 12 внизу. Инвентарь: доски 12, факелы 8, еда 4.
+```
+
+## `/v2/event`
+`damage, death, respawn, night_fall, mob_targeting, block_broken, item_pickup,
+inventory_full, player_chat, low_health, tool_broken` — `{type, data{}, timestamp}`.
+Событие кладётся в `ContextBus` и немедленно будит GameLane; `death` пишется в память мира.
+
+## Навыки
+Каталог v1: `goto, mine, craft, smelt, equip, eat, attack, flee, place, build, store, take,
+sleep, follow, guard, explore, give, shoot, use_item, wait`. Мод объявляет фактический набор
+в `/v2/hello`; ассистент валидирует выбор модели по каталогу (неизвестный навык или отсутствие
+обязательных параметров → решение отклоняется, а не уходит в мод). Примитивы v1 остаются
+fallback-tier. Детерминированная логика (поиск блока, подход, безопасная копка) — в моде.
+
+## `/v2/result` — замыкание цикла
+Каждый `id` получает `done` / `failed` (reason: unreachable, no_tool, inventory_full,
+interrupted) / `cancelled` / `progress(%)`. Результаты идут в следующий промпт стратега и в
+статистику навыков (`ContextBus.SkillStats`), поэтому агент не повторяет одну ошибку бесконечно.
