@@ -111,6 +111,29 @@ public partial class App : Application
         var orchestrator = provider.GetRequiredService<IOrchestratorService>();
         var bus = provider.GetRequiredService<Core.Context.ContextBus>();
 
+        // P1.1: мост контракта v2 — состояние/зрение/события будят GameLane, решение = навык.
+        var control = provider.GetRequiredService<IGameControlService>();
+        var gameBrainV2 = provider.GetRequiredService<IGameBrainService>();
+        SmartStateV2Dto? lastStateV2 = null;
+        GameVisionV2Dto? lastVisionV2 = null;
+
+        void EnqueueSkillDecision()
+        {
+            var state = lastStateV2;
+            if (state == null) return;
+            _ = orchestrator.EnqueueAsync<object?>(async token =>
+            {
+                var skill = await gameBrainV2.DecideSkillAsync(state, lastVisionV2, settings.Game.Goal, token).ConfigureAwait(false);
+                if (skill != null) await control.SendSkillAsync(skill, token).ConfigureAwait(false);
+                return null;
+            }, QueuePriority.Normal, ct, BrainType.Game);
+        }
+
+        control.OnStateV2Received += s => { lastStateV2 = s; EnqueueSkillDecision(); };
+        control.OnVisionV2Received += v => { lastVisionV2 = v; };
+        control.OnModEvent += _ => EnqueueSkillDecision();   // немедленная побудка вне таймера
+
+
         // P0.3: переоценка резидентности — раз в минуту (освободилась память → Swap→Dual)
         // и по старту игровой сессии. Смена режима уходит в шину, UI её показывает.
         _ = Task.Run(async () =>

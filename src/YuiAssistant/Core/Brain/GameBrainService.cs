@@ -251,6 +251,98 @@ public class GameBrainService : IGameBrainService
         }
     }
 
+    /// <summary>
+    /// P1.1: решение по контракту v2 — сцена словами + каталог навыков + результаты прошлых
+    /// действий. Модель выбирает НАВЫК с параметрами, детерминированная логика живёт в моде.
+    /// </summary>
+    public async Task<SkillActionDto?> DecideSkillAsync(
+        SmartStateV2Dto state, GameVisionV2Dto? vision, string currentGoal, CancellationToken cancellationToken)
+    {
+        if (!_isInitialized || _isPoisoned || _health.IsPoisoned || _pendingSoftRestart)
+            await SoftRestartAsync(cancellationToken).ConfigureAwait(false);
+        if (_bus.IsPaused) return null;
+
+        var scene = Core.Game.SceneNarrator.Describe(state, vision, _bus.Catalog);
+        var goal = string.IsNullOrWhiteSpace(_bus.CurrentGoal) ? currentGoal : _bus.CurrentGoal;
+        var payload = scene + "\nЦель: " + goal + "\n" + _bus.Catalog.BuildLegend() + "\n" +
+                      _bus.BuildResultsContext() + "\nОтветь СТРОГО одним JSON: {\"skill\":\"...\",\"params\":{},\"reasoning\":\"...\"}";
+
+        await _inferGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        CancellationTokenSource? linked = null;
+        try
+        {
+            if (_executor == null) throw new InvalidOperationException("GameBrain не инициализирован.");
+            var systemPrompt = ThinkingPolicy.ApplyToSystemPrompt(SystemPrompt, _settings.Llm.EnableThinking, _supportsThinkingToggle);
+            var fullPrompt = $"<|im_start|>system\n{systemPrompt}<|im_end|>\n<|im_start|>user\n{payload}<|im_end|>\n<|im_start|>assistant";
+            var inferenceParams = new InferenceParams
+            {
+                Temperature = 0.2f,
+                MaxTokens = 192,
+                AntiPrompts = LlmTuningPolicy.JsonAntiPrompts(_settings.Llm.StopSequences)
+            };
+
+            linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            lock (_ctsLock) { _activeInference = linked; }
+
+            var sb = new StringBuilder();
+            var speed = new InferenceSpeed();
+            await foreach (var token in _executor.InferAsync(fullPrompt, inferenceParams, linked.Token).ConfigureAwait(false))
+            {
+                sb.Append(token);
+                speed.OnToken();
+            }
+            var m = speed.Finish();
+            CurrentTokensPerSecond = m.GenerationTokensPerSecond;
+
+            var clean = ThinkingPolicy.StripThinking(sb.ToString());
+            var first = clean.IndexOf('{');
+            var last = clean.LastIndexOf('}');
+            if (first < 0 || last <= first)
+            {
+                _health.Register(new JsonException("no-json"));
+                _logger.LogWarning("GameBrain v2: в ответе нет JSON — навык не выбран");
+                return null;
+            }
+
+            var action = JsonSerializer.Deserialize<SkillActionDto>(clean.Substring(first, last - first + 1),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (action == null) return null;
+
+            if (!_bus.Catalog.Validate(action, out var reason))
+            {
+                _health.Register(new JsonException(reason));
+                _logger.LogWarning("GameBrain v2: навык отклонён каталогом ({Reason})", reason);
+                return null;
+            }
+
+            _health.RegisterSuccess();
+            _bus.NoteEvent($"навык: {action.Skill}");
+            _logger.LogInformation("GameBrain v2: {Skill} за {Seconds:F2}с (prompt_eval={Prompt:F0}мс)",
+                action.Skill, m.TotalSeconds, m.PromptEvalMs);
+            return action;
+        }
+        catch (OperationCanceledException)
+        {
+            _logger.LogDebug("GameBrain v2: решение отменено");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            var d = _health.Register(ex);
+            _isPoisoned = d.HardRestart;
+            _pendingSoftRestart = d.SoftRestart;
+            _logger.LogError(ex, "GameBrain v2: ошибка решения ({Kind})", d.Kind);
+            if (d.Escalate) Escalate("нативные сбои модели подряд");
+            return null;
+        }
+        finally
+        {
+            lock (_ctsLock) { _activeInference = null; }
+            linked?.Dispose();
+            _inferGate.Release();
+        }
+    }
+
     /// <summary>P0.4: серия неудач → пауза игры + событие для голосового уведомления.</summary>
     private void Escalate(string reason)
     {
