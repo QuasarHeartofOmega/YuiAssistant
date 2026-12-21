@@ -42,6 +42,11 @@ public class GameBrainService : IGameBrainService
 
     private bool _isInitialized;
     private bool _isPoisoned;
+    private bool _pendingSoftRestart;
+    private readonly BrainHealth _health = new();
+
+    /// <summary>P0.4: готовность мозга к решению.</summary>
+    public bool IsHealthy => _isInitialized && !_isPoisoned && !_health.IsPoisoned && !_pendingSoftRestart;
     private bool _supportsThinkingToggle;
 
     public double CurrentTokensPerSecond { get; private set; }
@@ -81,7 +86,9 @@ public class GameBrainService : IGameBrainService
             _supportsThinkingToggle = ThinkingPolicy.SupportsThinkingToggle(gguf?.Architecture);
 
             _isPoisoned = false;
+            _pendingSoftRestart = false;
             _isInitialized = true;
+            _health.MarkRecovered();
 
             _logger.LogInformation("GameBrain initialized.");
         }
@@ -103,6 +110,10 @@ public class GameBrainService : IGameBrainService
         string currentGoal,
         CancellationToken cancellationToken)
     {
+        // P0.4 п.1: больной контекст лечится сам, а не бросает «поврежден» навсегда.
+        if (!_isInitialized || _isPoisoned || _health.IsPoisoned || _pendingSoftRestart)
+            await SoftRestartAsync(cancellationToken).ConfigureAwait(false);
+
         await _inferGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         CancellationTokenSource? linked = null;
 
@@ -110,9 +121,6 @@ public class GameBrainService : IGameBrainService
         {
             if (!_isInitialized || _executor == null)
                 throw new InvalidOperationException("GameBrain не инициализирован.");
-
-            if (_isPoisoned)
-                throw new InvalidOperationException("Контекст GameBrain поврежден.");
 
             linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
@@ -138,6 +146,9 @@ public class GameBrainService : IGameBrainService
                 context = _bus.BuildGameExtras(_settings.Game.VisionTtlMs)
             });
 
+            // P0.4 п.1: кривой JSON — ошибка вывода, а не порча контекста: 1–2 retry без poison.
+            for (var attempt = 0; ; attempt++)
+            {
             var systemPrompt = ThinkingPolicy.ApplyToSystemPrompt(SystemPrompt, _settings.Llm.EnableThinking, _supportsThinkingToggle);
             string fullPrompt =
                 $"<|im_start|>system\n{systemPrompt}<|im_end|>\n" +
@@ -180,17 +191,52 @@ public class GameBrainService : IGameBrainService
             int last = clean.LastIndexOf('}');
 
             if (first < 0 || last <= first)
+            {
+                if (attempt < BrainHealth.MaxOutputRetries)
+                {
+                    _logger.LogWarning("GameBrain: в ответе нет JSON — retry {Attempt}/{Max}", attempt + 1, BrainHealth.MaxOutputRetries);
+                    continue;
+                }
                 throw new JsonException("В ответе модели нет JSON-объекта.");
+            }
 
             clean = clean.Substring(first, last - first + 1);
 
-            return JsonSerializer.Deserialize<GameActionDto>(clean,
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            try
+            {
+                var action = JsonSerializer.Deserialize<GameActionDto>(clean,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                _health.RegisterSuccess();
+                if (action != null) _bus.NoteEvent($"решение: {action.Action}");
+                return action;
+            }
+            catch (JsonException) when (attempt < BrainHealth.MaxOutputRetries)
+            {
+                _logger.LogWarning("GameBrain: невалидный JSON — retry {Attempt}/{Max}", attempt + 1, BrainHealth.MaxOutputRetries);
+            }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // P0.4 п.2: отмена свопа/голоса — не ошибка модели и не Error в логе.
+            _logger.LogDebug("GameBrain: решение отменено (своп/голос)");
+            return new GameActionDto { Action = ActionType.Wait, Reasoning = "Отменено" };
+        }
+        catch (JsonException ex)
+        {
+            var d = _health.Register(ex);
+            _pendingSoftRestart = d.SoftRestart;
+            _logger.LogWarning("GameBrain: вывод невалиден ({Reason}, серия {Streak}) — игра продолжается", d.Reason, _health.OutputStreak);
+            if (d.Escalate) Escalate("модель 5 раз подряд выдала невалидный вывод");
+            return new GameActionDto { Action = ActionType.Wait, Reasoning = "Повтор решения" };
         }
         catch (Exception ex)
         {
-            _isPoisoned = true;
-            _logger.LogError(ex, "Ошибка решения GameBrain.");
+            var d = _health.Register(ex);
+            _isPoisoned = d.HardRestart;
+            _pendingSoftRestart = d.SoftRestart;
+            _logger.LogError(ex, "Ошибка решения GameBrain ({Kind}, soft={Soft}, hard={Hard})", d.Kind, d.SoftRestart, d.HardRestart);
+            if (d.Escalate) Escalate("нативные сбои модели подряд");
             return new GameActionDto { Action = ActionType.Wait, Reasoning = "Ошибка модели" };
         }
         finally
@@ -203,6 +249,55 @@ public class GameBrainService : IGameBrainService
             linked?.Dispose();
             _inferGate.Release();
         }
+    }
+
+    /// <summary>P0.4: серия неудач → пауза игры + событие для голосового уведомления.</summary>
+    private void Escalate(string reason)
+    {
+        _bus.Pause(reason);
+        _bus.NoteEvent("ИГРА НА ПАУЗЕ: " + reason + " — нужно вмешательство пользователя");
+        _logger.LogError("GameBrain: эскалация — {Reason}", reason);
+    }
+
+    /// <summary>
+    /// P0.4 п.4: soft-перезапуск — контекст пересоздаётся от тех же весов; цель, пауза и
+    /// память мира живут в шине и переживают перезапуск по построению.
+    /// </summary>
+    public async Task SoftRestartAsync(CancellationToken cancellationToken)
+    {
+        await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_weights != null)
+            {
+                lock (_ctsLock) { try { _activeInference?.Cancel(); } catch { } }
+                if (await _inferGate.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false))
+                {
+                    try
+                    {
+                        try { _context?.Dispose(); } catch { }
+                        _context = _weights.CreateContext(new ModelParams(_settings.Llm.GameModelPath)
+                        {
+                            ContextSize = (uint)Math.Max(1024, _settings.Llm.ContextSize),
+                            BatchSize = (uint)Math.Max(32, _settings.Llm.BatchSize),
+                            UBatchSize = (uint)Math.Max(32, _settings.Llm.BatchSize)
+                        });
+                        _executor = new InteractiveExecutor(_context);
+                        _isPoisoned = false;
+                        _pendingSoftRestart = false;
+                        _isInitialized = true;
+                        _health.MarkRecovered();
+                        _logger.LogInformation("GameBrain: soft-перезапуск выполнен (цель и память сохранены)");
+                        return;
+                    }
+                    finally { _inferGate.Release(); }
+                }
+            }
+            ReleaseCore();
+        }
+        finally { _stateGate.Release(); }
+
+        await InitializeAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UnloadAsync(CancellationToken cancellationToken)

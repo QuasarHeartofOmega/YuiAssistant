@@ -18,7 +18,8 @@ public class GameControlService : IGameControlService
     private readonly ILogger<GameControlService> _logger;
     private readonly ContextBus _bus;
     private HttpListener? _listener;
-    private GameActionDto? _latestAction;
+    // P0.4 п.3: очередь с id/TTL вместо одиночного слота (команды больше не теряются молча).
+    private readonly ActionQueue _actions;
     private readonly object _actionLock = new();
 
     public event Action<GameVisionDto>? OnVisionReceived;
@@ -27,6 +28,7 @@ public class GameControlService : IGameControlService
     public GameControlService(IOptions<AppSettings> settings, ContextBus bus, ILogger<GameControlService> logger)
     {
         _settings = settings.Value;
+        _actions = new ActionQueue(16, settings.Value.Game.DecisionTtlMs);
         _bus = bus;
         _logger = logger;
     }
@@ -92,8 +94,7 @@ public class GameControlService : IGameControlService
                 GameActionDto? actionToReturn;
                 lock (_actionLock)
                 {
-                    actionToReturn = _latestAction;
-                    _latestAction = null; // Очищаем после выдачи (polling)
+                    actionToReturn = _actions.Dequeue()?.Action;
                 }
 
                 if (actionToReturn != null)
@@ -143,7 +144,7 @@ public class GameControlService : IGameControlService
     {
         lock (_actionLock)
         {
-            _latestAction = action;
+            _actions.Enqueue(action);
         }
         _logger.LogDebug("Action queued for Minecraft: {Action}", action.Action);
         return Task.CompletedTask;
