@@ -25,6 +25,29 @@ public sealed class SkillCatalog
     private Dictionary<int, string> _blocks = new();
     private Dictionary<int, string> _items = new();
 
+    /// <summary>
+    /// P1.2: каталог по вехам — мод объявляет фактический набор, ассистент знает, чего ждать
+    /// на каждой вехе (M2 ядро → M3 расширенный → M4 эндгейм).
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> Milestones =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["M2"] = new[] { "goto", "mine", "place", "craft", "smelt", "eat", "equip", "attack", "flee", "sleep", "store", "take" },
+            ["M3"] = new[] { "shoot", "use_item", "build", "explore", "follow", "guard", "give" },
+            ["M4"] = new[] { "fight_dragon" }
+        };
+
+    /// <summary>Навыки, ожидаемые к данной вехе включительно.</summary>
+    public static IReadOnlyList<string> SkillsUpTo(string milestone)
+    {
+        var order = new[] { "M2", "M3", "M4" };
+        var idx = Array.IndexOf(order, milestone?.ToUpperInvariant() ?? "M2");
+        if (idx < 0) idx = 0;
+        var list = new List<string>();
+        for (var i = 0; i <= idx; i++) list.AddRange(Milestones[order[i]]);
+        return list;
+    }
+
     public string ModVersion { get; private set; } = string.Empty;
     public string WorldId { get; private set; } = string.Empty;
     public bool IsDeclared { get; private set; }
