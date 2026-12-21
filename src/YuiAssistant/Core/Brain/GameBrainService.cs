@@ -264,7 +264,12 @@ public class GameBrainService : IGameBrainService
 
         var scene = Core.Game.SceneNarrator.Describe(state, vision, _bus.Catalog);
         var goal = string.IsNullOrWhiteSpace(_bus.CurrentGoal) ? currentGoal : _bus.CurrentGoal;
-        var payload = scene + "\nЦель: " + goal + "\n" + _bus.Catalog.BuildLegend() + "\n" +
+        // P1.3: узел прогрессии + память мира + последние решения — агент помнит, что пробовал.
+        var plannerContext = _bus.Planner.BuildContext(state.Position, goal,
+            key => state.Inventory.Any(i => i.Name.Contains(key, StringComparison.OrdinalIgnoreCase) ||
+                                            i.Id.ToString() == key),
+            _bus.CompletedNodes);
+        var payload = scene + "\nЦель: " + goal + "\n" + plannerContext + "\n" + _bus.Catalog.BuildLegend() + "\n" +
                       _bus.BuildResultsContext() + "\nОтветь СТРОГО одним JSON: {\"skill\":\"...\",\"params\":{},\"reasoning\":\"...\"}";
 
         await _inferGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -316,6 +321,9 @@ public class GameBrainService : IGameBrainService
             }
 
             _health.RegisterSuccess();
+            if (string.IsNullOrWhiteSpace(action.Id))
+                action.Id = "a-" + Guid.NewGuid().ToString("N")[..8];
+            _bus.NoteSkillIssued(action.Id, action.Skill, action.Reasoning);
             _bus.NoteEvent($"навык: {action.Skill}");
             _logger.LogInformation("GameBrain v2: {Skill} за {Seconds:F2}с (prompt_eval={Prompt:F0}мс)",
                 action.Skill, m.TotalSeconds, m.PromptEvalMs);

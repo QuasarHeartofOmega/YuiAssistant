@@ -38,6 +38,7 @@ public sealed class ContextBus
     {
         _goal = settings.Value.Game.Goal;
         _logger = logger;
+        Planner = new Core.Game.GoalPlanner(WorldMemory);
     }
 
     public string CurrentGoal { get { lock (_gate) return _goal; } }
@@ -96,6 +97,29 @@ public sealed class ContextBus
         return true;
     }
 
+    /// <summary>P1.3: память мира и планировщик прогрессии (переживают смерть и перезапуск).</summary>
+    public Core.Game.WorldMemoryService WorldMemory { get; } = new();
+    public Core.Game.GoalPlanner Planner { get; }
+
+    private readonly HashSet<string> _completedNodes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _skillById = new(StringComparer.Ordinal);
+
+    public IReadOnlyCollection<string> CompletedNodes { get { lock (_gate) return _completedNodes.ToArray(); } }
+
+    public void MarkNodeCompleted(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        lock (_gate) { _completedNodes.Add(id); }
+        NoteEvent($"прогресс: узел {id} закрыт");
+    }
+
+    /// <summary>P1.3: связываем id действия с навыком, чтобы результаты кормили планировщик.</summary>
+    public void NoteSkillIssued(string id, string skill, string reasoning)
+    {
+        lock (_gate) { _skillById[id] = skill; }
+        Planner.NoteDecision(skill, reasoning);
+    }
+
     /// <summary>P1.1: каталог навыков/реестры мода из /v2/hello (легенда для промпта).</summary>
     public Core.Game.SkillCatalog Catalog { get; } = new();
 
@@ -114,6 +138,7 @@ public sealed class ContextBus
     public void SetModCatalog(ModHelloDto hello)
     {
         Catalog.Apply(hello);
+        WorldMemory.Bind(hello.WorldId);
         NoteEvent($"мод подключён: {hello.ModVersion}, навыков {Catalog.SkillNames.Count}");
         _logger.LogInformation("ContextBus: каталог мода принят (world={World}, навыков {Count})", hello.WorldId, Catalog.SkillNames.Count);
     }
@@ -122,6 +147,13 @@ public sealed class ContextBus
     public void NoteModEvent(string type, string summary)
     {
         NoteEvent($"{type}: {summary}");
+        // P1.3: смерть запоминается в памяти мира и ставит цель возврата за вещами.
+        if (type == "death")
+        {
+            var pos = new[] { 0, 0, 0 };
+            var goal = Planner.OnDeath(pos, summary, safeToReturn: true);
+            SetGoal(goal, "death-recovery");
+        }
         if (type is "death" or "low_health" or "tool_broken")
             _logger.LogWarning("ContextBus: критическое событие мода {Type} — {Summary}", type, summary);
     }
@@ -129,6 +161,7 @@ public sealed class ContextBus
     /// <summary>P1.1: результат действия — замыкание цикла, идёт в следующий промпт.</summary>
     public void NoteSkillResult(string id, string status, string reason)
     {
+        string skill;
         lock (_gate)
         {
             if (status == "done") _skillsDone++;
@@ -138,6 +171,13 @@ public sealed class ContextBus
                 _results.AddLast(string.IsNullOrWhiteSpace(reason) ? $"{id}: {status}" : $"{id}: {status} ({reason})");
                 while (_results.Count > MaxEvents) _results.RemoveFirst();
             }
+            skill = _skillById.TryGetValue(id, out var s) ? s : id;
+        }
+        // P1.3: серия неудач одного навыка → перепланирование, узел прогрессии закрывается по done.
+        if (Planner.NoteResult(skill, status, reason, out var hint))
+        {
+            NoteEvent("перепланирование: " + hint);
+            _logger.LogWarning("ContextBus: {Hint}", hint);
         }
         Changed?.Invoke();
     }
