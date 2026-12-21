@@ -140,21 +140,25 @@ public class BrainService : IBrainService
                 }
             };
 
-            var start = DateTime.UtcNow;
+            // P0.2 п.9: раздельный замер prompt eval (до первого токена) и generation.
+            var speed = new InferenceSpeed();
             var responseBuilder = new StringBuilder();
-            int tokens = 0;
 
             await foreach (var token in _session.ChatAsync(new ChatHistory.Message(AuthorRole.User, userPrompt), inferenceParams, linked.Token).ConfigureAwait(false))
             {
                 responseBuilder.Append(token);
-                tokens++;
+                speed.OnToken();
             }
 
             var response = CleanResponse(responseBuilder.ToString().Trim());
-            double seconds = (DateTime.UtcNow - start).TotalSeconds;
-            CurrentTokensPerSecond = seconds > 0 ? tokens / seconds : 0; // PLAN.md п.9: реальные токены генерации
+            var m = speed.Finish();
+            // Одна цифра tok/s скрывала, что именно медленно: теперь CurrentTokensPerSecond —
+            // скорость ГЕНЕРАЦИИ (без промпт-процессинга), а prompt_eval логируется отдельно.
+            CurrentTokensPerSecond = m.GenerationTokensPerSecond;
 
-            _logger.LogInformation("Сгенерирован ответ за {Seconds:F2}с (~{Tps:F1} ток/с, Temp: {Temp})", seconds, CurrentTokensPerSecond, temperature);
+            _logger.LogInformation(
+                "Сгенерирован ответ за {Seconds:F2}с (prompt_eval={PromptMs:F0}мс, generation={GenTps:F1} ток/с, всего={TotalTps:F1} ток/с, tokens={Tokens}, Temp: {Temp})",
+                m.TotalSeconds, m.PromptEvalMs, m.GenerationTokensPerSecond, m.TotalTokensPerSecond, m.Tokens, temperature);
             LimitHistory();
             return response;
         }

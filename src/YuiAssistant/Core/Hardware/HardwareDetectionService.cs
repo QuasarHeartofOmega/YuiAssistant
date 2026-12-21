@@ -97,6 +97,9 @@ public class HardwareDetectionService : IHardwareDetectionService
         _logger.LogInformation("Активный бэкенд: {Backend}; {Diagnostics}",
             ActiveBackend, LlamaNativeLoader.GetDiagnostics());
 
+        // P0.2 пп.3–4: набор инструкций CPU vs скопированный ggml-cpu, физические ядра.
+        _logger.LogInformation("{CpuSelfCheck}", CpuCapabilityProbe.Describe(_logger));
+
         // P0.1 п.5: строка self-check при старте — backend/VRAM/RAM/рантаймы сразу в логе,
         // offload и tok/s добавляются после загрузки модели и первой генерации (LlmLoadHelper/Brain).
         var ram = GpuProbe.GetRamStatus();

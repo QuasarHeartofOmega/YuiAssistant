@@ -129,7 +129,9 @@ public class GameBrainService : IGameBrainService
             var inferenceParams = new InferenceParams
             {
                 MaxTokens = 256,
-                AntiPrompts = _settings.Llm.StopSequences.ToList(),
+                // P0.2 п.9: ранний стоп по пустой строке — JSON-объект уже закончен,
+                // хвост «пояснений» не генерируется (экономит токены и время решения).
+                AntiPrompts = LlmTuningPolicy.JsonAntiPrompts(_settings.Llm.StopSequences),
                 SamplingPipeline = new DefaultSamplingPipeline // <-- Исправленный namespace
                 {
                     Temperature = 0.2f // Низкая температура для детерминированного JSON
@@ -137,19 +139,22 @@ public class GameBrainService : IGameBrainService
             };
 
             var sb = new StringBuilder();
-            var start = DateTime.UtcNow;
-            int tokens = 0;
+            // P0.2 п.9: prompt eval и generation измеряются раздельно.
+            var speed = new InferenceSpeed();
 
             await foreach (var token in _executor
                 .InferAsync(fullPrompt, inferenceParams, linked.Token)
                 .ConfigureAwait(false))
             {
                 sb.Append(token);
-                tokens++;
+                speed.OnToken();
             }
 
-            double seconds = (DateTime.UtcNow - start).TotalSeconds;
-            CurrentTokensPerSecond = seconds > 0 ? tokens / seconds : 0;
+            var m = speed.Finish();
+            CurrentTokensPerSecond = m.GenerationTokensPerSecond;
+            _logger.LogInformation(
+                "GameBrain решение за {Seconds:F2}с (prompt_eval={PromptMs:F0}мс, generation={GenTps:F1} ток/с, tokens={Tokens})",
+                m.TotalSeconds, m.PromptEvalMs, m.GenerationTokensPerSecond, m.Tokens);
 
             // Вырезаем раздумья до поиска JSON (в <think> могут быть фигурные скобки).
             string clean = ThinkingPolicy.StripThinking(sb.ToString()).Trim();
