@@ -2,7 +2,12 @@
 
 > Составлен 2026-12-06 по ревизии кода `main` и логу `log_2026-12-06_02-03-18.txt`
 > (машина пользователя: AMD RX590 GME 8 ГБ, 32 ГБ RAM, Vulkan=yes, активный бэкенд CPU ~6–12 ток/с).
-> Это **план**, правки в код не вносились. Предшественник: `docs/PLAN.md` (выполнен).
+> Это **план**. Предшественник: `docs/PLAN.md` (выполнен).
+> **Обновление 2026-12-22:** P0.1 внесён в код (коммит `d7c7a7a`): per-backend требования к нативным
+> DLL, preload по бэкенду, диагностика с листингом каталогов, self-check строка, первый тест-проект
+> `tests/YuiAssistant.Tests` (раскладка 0.30.0). Сборка/тесты/runtime **не выполнялись**; критерий
+> приёмки на машине заказчика (Vulkan прошёл пробную загрузку, `GpuLayerCount > 0`, ≥25–30 ток/с)
+> остаётся открытым. Следующий шаг по критическому пути — P0.2 (пп. 1–4, 9) → P0.3.
 >
 > Цели заказчика:
 > 1. ИИ одновременно **говорит, играет, общается с пользователем и выполняет его команды**; целевой сценарий — пройти Minecraft и заниматься совместными активностями.
@@ -55,6 +60,19 @@
 ---
 
 ## P0.1 — Починить выбор бэкенда (блокер всего GPU-пути)
+
+> **Статус 2026-12-22: `[code]` внесено, `[accept]` не выполнено** (коммит `d7c7a7a`).
+> Пп. 1–3, 5: `LlamaBackendLayout` (требования по бэкендам: Vulkan без `ggml-cpu*`, CUDA без
+> обязательных `cudart64_12/cublas64_12`, маски `ggml-cpu*` только для CPU), `HasBackendFiles`
+> через layout, `PreloadDependencies` по бэкенду с молчаливым пропуском отсутствующих файлов,
+> диагностика `DescribeBackendFiles` (листинг каталогов-кандидатов + конкретный missing-файл)
+> в `GpuProbe.SelectBackend` и `TryProbeBackend`, self-check при старте
+> (`HardwareDetectionService`: backend/VRAM/RAM/рантаймы; `LlmLoadHelper`: backend/offload/ctx).
+> П. 4: добавлен `tests/YuiAssistant.Tests` + `BackendLayoutTests` (раскладка 0.30.0
+> vulkan/cuda/cpu, «лишний ggml-cpu не обязателен», точный missing-файл, порядок preload),
+> проект включён в `YuiAssistant.slnx`. Тесты **не запускались**.
+> Осталось `[accept]`: лог «Бэкенд Vulkan прошёл пробную загрузку», `GpuLayerCount > 0`,
+> ≥25–30 ток/с на RX590 — проверяется прогоном на машине заказчика.
 
 **Файлы:** `Core/Hardware/LlamaNativeLoader.cs` (`HasBackendFiles`, `PreloadDependencies`),
 `Core/Hardware/GpuProbe.cs` (`SelectBackend`), `YuiAssistant.csproj` (диагностика).
