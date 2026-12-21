@@ -100,6 +100,25 @@
 
 ## P0.2 — Производительность инференса (после GPU-фика)
 
+> **Статус 2026-12-22: пп. 1–4, 9 `[code]` внесены** (коммиты `9fecfd1`, `da85a3e`, `5a9c701`, `80e1318`),
+> сборка/тесты/runtime **не выполнялись**.
+> п.1 `Llm:FlashAttention` (default true) → `ModelParams.FlashAttention`; в `LoadWithRetries`
+> добавлены явные попытки «FA-фолбэк» и «FA-фолбэк + CPU» с причиной в логе.
+> п.2 `Llm:KvCacheQuant` (default `q8_0`) → `ModelParams.TypeK/TypeV` (`GGMLType`), применяется
+> только при FA=true, неизвестное имя → f16 с пояснением (`LlmTuningPolicy.ResolveKvCacheType`).
+> п.3 `LlmTuningPolicy.ResolveThreads`: явный `Hardware:Threads`, иначе ФИЗИЧЕСКИЕ ядра
+> (`CpuCapabilityProbe` через wmic/CIM, кэш на процесс) с потолком 8. **Осталось `[todo]`:**
+> бенч-подбор потоков при первом старте (2 коротких прогона + кэш результата в конфиг).
+> п.4 `CpuCapabilityProbe`: рантайм-детект AVX512/AVX2/AVX/noavx (intrinsics), листинг
+> скопированных `ggml-cpu-*.dll`, предупреждение о несовпадении с `-p:LlamaCpuAvxLevel`,
+> строка `CPU self-check` при старте.
+> п.9 `InferenceSpeed`: `prompt_eval_ms` (до первого токена) и `generation tok/s` пишутся
+> раздельно в ChatBrain и GameBrain; `CurrentTokensPerSecond` теперь = скорость генерации.
+> GameBrain получил ранний стоп по пустой строке.
+> **Осталось `[todo]` в P0.2:** пп. 5–8 (prompt-cache GameBrain, GBNF-grammar, стриминг TTS,
+> batch/ubatch под CPU). Критерий приёмки (≥25–40 ток/с 1.5B, ≤1.5–2 с решение GameBrain)
+> проверяется прогоном на машине заказчика.
+
 **Файлы:** `Core/Brain/LlmLoadHelper.cs`, `Core/Brain/BrainService.cs`,
 `Core/Brain/GameBrainService.cs`, `Config/appsettings.json`, `Services/Voice/VoiceService.cs`.
 
