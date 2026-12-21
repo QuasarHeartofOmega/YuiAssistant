@@ -69,6 +69,12 @@ public class GameSettings
     /// <summary>Текущая цель для GameBrain (передаётся в каждом решении).</summary>
     public string Goal { get; set; } = "Выживай, исследуй мир и добывай полезные ресурсы.";
 
+    /// <summary>
+    /// P1.1: токен X-Yui-Token для мода. Пусто = генерируется при старте и показывается
+    /// в логе/UI — иначе любой локальный процесс может рулить персонажем.
+    /// </summary>
+    public string AuthToken { get; set; } = string.Empty;
+
     /// <summary>P0.3: зрение старше этого TTL помечается в промпте как устаревшее.</summary>
     public int VisionTtlMs { get; set; } = 4000;
 

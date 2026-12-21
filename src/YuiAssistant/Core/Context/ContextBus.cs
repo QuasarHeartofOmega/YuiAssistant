@@ -96,6 +96,63 @@ public sealed class ContextBus
         return true;
     }
 
+    /// <summary>P1.1: каталог навыков/реестры мода из /v2/hello (легенда для промпта).</summary>
+    public Core.Game.SkillCatalog Catalog { get; } = new();
+
+    private readonly LinkedList<string> _results = new();
+    private int _skillsDone, _skillsFailed;
+
+    /// <summary>P1.1: статистика навыков — сколько выполнено/провалено.</summary>
+    public (int Done, int Failed) SkillStats { get { lock (_gate) return (_skillsDone, _skillsFailed); } }
+
+    /// <summary>P1.1: последние результаты действий для промпта стратега.</summary>
+    public IReadOnlyList<string> RecentResults { get { lock (_gate) return _results.ToArray(); } }
+
+    /// <summary>P1.1: ключ персистентной памяти мира.</summary>
+    public string WorldId { get { lock (_gate) return Catalog.WorldId; } }
+
+    public void SetModCatalog(ModHelloDto hello)
+    {
+        Catalog.Apply(hello);
+        NoteEvent($"мод подключён: {hello.ModVersion}, навыков {Catalog.SkillNames.Count}");
+        _logger.LogInformation("ContextBus: каталог мода принят (world={World}, навыков {Count})", hello.WorldId, Catalog.SkillNames.Count);
+    }
+
+    /// <summary>P1.1: событие мода — немедленная побудка стратега и запись в контекст.</summary>
+    public void NoteModEvent(string type, string summary)
+    {
+        NoteEvent($"{type}: {summary}");
+        if (type is "death" or "low_health" or "tool_broken")
+            _logger.LogWarning("ContextBus: критическое событие мода {Type} — {Summary}", type, summary);
+    }
+
+    /// <summary>P1.1: результат действия — замыкание цикла, идёт в следующий промпт.</summary>
+    public void NoteSkillResult(string id, string status, string reason)
+    {
+        lock (_gate)
+        {
+            if (status == "done") _skillsDone++;
+            else if (status == "failed") _skillsFailed++;
+            if (status != "progress")
+            {
+                _results.AddLast(string.IsNullOrWhiteSpace(reason) ? $"{id}: {status}" : $"{id}: {status} ({reason})");
+                while (_results.Count > MaxEvents) _results.RemoveFirst();
+            }
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>P1.1: хвост результатов для промпта («mine iron_ore failed: no_tool → сначала кирка»).</summary>
+    public string BuildResultsContext()
+    {
+        lock (_gate)
+        {
+            if (_results.Count == 0) return string.Empty;
+            return "Последние результаты действий: " + string.Join(" | ", _results) +
+                   ". Учти причины неудач: не повторяй действие, пока не устранена причина.";
+        }
+    }
+
     /// <summary>Событие агента для Chat-мозга («нашла железо», «умерла», «крафтит кирку»).</summary>
     public void NoteEvent(string? text)
     {

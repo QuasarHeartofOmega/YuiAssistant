@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using YuiAssistant.Core.Context;
+using YuiAssistant.Core.Game;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
 
@@ -22,6 +23,15 @@ public class GameControlService : IGameControlService
     private readonly ActionQueue _actions;
     private readonly object _actionLock = new();
 
+    private readonly SkillQueue _skills = new();
+
+    /// <summary>P1.1: токен мода (из конфига или сгенерирован при старте).</summary>
+    public string AuthToken { get; }
+
+    public event Action<SmartStateV2Dto>? OnStateV2Received;
+    public event Action<GameVisionV2Dto>? OnVisionV2Received;
+    public event Action<GameEventDto>? OnModEvent;
+
     public event Action<GameVisionDto>? OnVisionReceived;
     public event Action<SmartStateDto>? OnStateReceived;
 
@@ -31,6 +41,9 @@ public class GameControlService : IGameControlService
         _actions = new ActionQueue(16, settings.Value.Game.DecisionTtlMs);
         _bus = bus;
         _logger = logger;
+        AuthToken = string.IsNullOrWhiteSpace(_settings.Game.AuthToken)
+            ? Guid.NewGuid().ToString("N")
+            : _settings.Game.AuthToken.Trim();
     }
 
     public async Task StartListeningAsync(CancellationToken cancellationToken)
@@ -39,6 +52,7 @@ public class GameControlService : IGameControlService
         _listener.Prefixes.Add($"http://localhost:{_settings.Game.HttpPort}/");
         _listener.Start();
         _logger.LogInformation("GameControl HTTP listener started on port {Port}", _settings.Game.HttpPort);
+        _logger.LogInformation("MOD-API v2 готов. X-Yui-Token={Token} — пропиши его в конфиге мода", AuthToken);
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -65,6 +79,23 @@ public class GameControlService : IGameControlService
 
         try
         {
+            var path = request.Url?.AbsolutePath ?? string.Empty;
+
+            // P1.1: /v2/* требует токен — иначе любой локальный процесс рулит персонажем.
+            if (path.StartsWith("/v2/", StringComparison.OrdinalIgnoreCase))
+            {
+                var token = request.Headers["X-Yui-Token"];
+                if (!string.Equals(token, AuthToken, StringComparison.Ordinal))
+                {
+                    _logger.LogWarning("MOD-API: запрос {Path} без верного X-Yui-Token отклонён", path);
+                    response.StatusCode = 401;
+                    return;
+                }
+
+                await HandleV2Async(path, request, response, ct);
+                return;
+            }
+
             if (request.HttpMethod == "POST" && request.Url?.AbsolutePath == "/vision")
             {
                 var body = await ReadBodyAsync(request, ct);
@@ -132,6 +163,101 @@ public class GameControlService : IGameControlService
         {
             response.Close();
         }
+    }
+
+    /// <summary>P1.1: маршруты контракта v2. v1 остаётся рабочим на переходный период.</summary>
+    private async Task HandleV2Async(string path, HttpListenerRequest request, HttpListenerResponse response, CancellationToken ct)
+    {
+        var method = request.HttpMethod;
+        if (method == "POST" && path == "/v2/hello")
+        {
+            var hello = JsonSerializer.Deserialize<ModHelloDto>(await ReadBodyAsync(request, ct));
+            if (hello != null) _bus.SetModCatalog(hello);
+            response.StatusCode = 200;
+        }
+        else if (method == "POST" && path == "/v2/state")
+        {
+            var state = JsonSerializer.Deserialize<SmartStateV2Dto>(await ReadBodyAsync(request, ct));
+            if (state != null)
+            {
+                if (_bus.NoteGameSession()) _logger.LogInformation("MOD-API v2: игровая сессия начата");
+                OnStateV2Received?.Invoke(state);
+            }
+            response.StatusCode = 200;
+        }
+        else if (method == "POST" && path == "/v2/vision")
+        {
+            var vision = JsonSerializer.Deserialize<GameVisionV2Dto>(await ReadBodyAsync(request, ct));
+            if (vision != null)
+            {
+                _bus.NoteVision();
+                OnVisionV2Received?.Invoke(vision);
+            }
+            response.StatusCode = 200;
+        }
+        else if (method == "POST" && path == "/v2/event")
+        {
+            var ev = JsonSerializer.Deserialize<GameEventDto>(await ReadBodyAsync(request, ct));
+            if (ev != null)
+            {
+                _bus.NoteModEvent(ev.Type, string.Join(",", ev.Data.Keys));
+                OnModEvent?.Invoke(ev);   // немедленная побудка GameLane вне таймера
+            }
+            response.StatusCode = 200;
+        }
+        else if (method == "GET" && path == "/v2/actions")
+        {
+            var list = _skills.Drain();
+            await WriteJsonAsync(response, list, ct);
+        }
+        else if (method == "POST" && path == "/v2/result")
+        {
+            var result = JsonSerializer.Deserialize<SkillResultDto>(await ReadBodyAsync(request, ct));
+            if (result != null)
+            {
+                _skills.Complete(result.Id);
+                _bus.NoteSkillResult(result.Id, result.Status, result.Reason);
+                _logger.LogInformation("MOD-API v2: результат {Id} {Status} {Reason}", result.Id, result.Status, result.Reason);
+            }
+            response.StatusCode = 200;
+        }
+        else if (method == "POST" && path == "/v2/control")
+        {
+            var control = JsonSerializer.Deserialize<ModControlDto>(await ReadBodyAsync(request, ct));
+            if (control != null)
+            {
+                switch (control.Command)
+                {
+                    case "pause": _bus.Pause("mod-control"); break;
+                    case "resume": _bus.Resume("mod-control"); break;
+                    case "cancel": _skills.CancelAll(); _bus.NoteEvent("действия отменены по control"); break;
+                }
+            }
+            response.StatusCode = 200;
+        }
+        else
+        {
+            response.StatusCode = 404;
+        }
+    }
+
+    private static async Task WriteJsonAsync(HttpListenerResponse response, object payload, CancellationToken ct)
+    {
+        response.ContentType = "application/json";
+        var buffer = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+        response.ContentLength64 = buffer.Length;
+        await response.OutputStream.WriteAsync(buffer, 0, buffer.Length, ct);
+        response.StatusCode = 200;
+    }
+
+    /// <summary>P1.1: навык в очередь выдачи моду.</summary>
+    public Task SendSkillAsync(SkillActionDto action, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(action.Id))
+            action.Id = "a-" + Guid.NewGuid().ToString("N")[..8];
+        _skills.Enqueue(action);
+        _logger.LogDebug("MOD-API v2: навык в очереди {Id} {Skill}", action.Id, action.Skill);
+        return Task.CompletedTask;
     }
 
     private async Task<string> ReadBodyAsync(HttpListenerRequest request, CancellationToken ct)
