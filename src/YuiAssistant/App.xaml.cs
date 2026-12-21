@@ -84,6 +84,7 @@ public partial class App : Application
         services.AddSingleton<IHardwareDetectionService, HardwareDetectionService>();
         services.AddSingleton<IBrainService, BrainService>();
         services.AddSingleton<IGameBrainService, GameBrainService>();
+        services.AddSingleton<Core.Context.ContextBus>();
         services.AddSingleton<IOrchestratorService, OrchestratorService>();
         services.AddSingleton<IVoiceService, VoiceService>();
         services.AddSingleton<IGameControlService, GameControlService>();
@@ -108,6 +109,24 @@ public partial class App : Application
     {
         var logger = provider.GetRequiredService<ILogger<App>>();
         var orchestrator = provider.GetRequiredService<IOrchestratorService>();
+        var bus = provider.GetRequiredService<Core.Context.ContextBus>();
+
+        // P0.3: переоценка резидентности — раз в минуту (освободилась память → Swap→Dual)
+        // и по старту игровой сессии. Смена режима уходит в шину, UI её показывает.
+        _ = Task.Run(async () =>
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await orchestrator.ReevaluateResidencyAsync(ct).ConfigureAwait(false);
+                    bus.SetResidency(orchestrator.Residency);
+                    await Task.Delay(TimeSpan.FromMinutes(1), ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { break; }
+                catch { /* переоценка не критична: повторим через минуту */ }
+            }
+        }, ct);
         var gameBrain = provider.GetRequiredService<IGameBrainService>();
         var settings = provider.GetRequiredService<IOptions<AppSettings>>().Value;
         _gameControl = provider.GetRequiredService<IGameControlService>();

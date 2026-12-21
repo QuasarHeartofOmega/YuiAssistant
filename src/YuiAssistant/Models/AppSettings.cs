@@ -69,6 +69,9 @@ public class GameSettings
     /// <summary>Текущая цель для GameBrain (передаётся в каждом решении).</summary>
     public string Goal { get; set; } = "Выживай, исследуй мир и добывай полезные ресурсы.";
 
+    /// <summary>P0.3: зрение старше этого TTL помечается в промпте как устаревшее.</summary>
+    public int VisionTtlMs { get; set; } = 4000;
+
     /// <summary>P0.3 п.3: решение старше этого TTL не отправляется в мод (устарело).</summary>
     public int DecisionTtlMs { get; set; } = 10000;
 }

@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
+using YuiAssistant.Core.Context;
 using YuiAssistant.Core.Hardware;
 
 namespace YuiAssistant.Core.Brain;
@@ -28,6 +29,7 @@ public class GameBrainService : IGameBrainService
     private readonly AppSettings _settings;
     private readonly IHardwareDetectionService _hardware;
     private readonly ILogger<GameBrainService> _logger;
+    private readonly ContextBus _bus;
 
     private readonly SemaphoreSlim _stateGate = new(1, 1);
     private readonly SemaphoreSlim _inferGate = new(1, 1);
@@ -44,10 +46,11 @@ public class GameBrainService : IGameBrainService
 
     public double CurrentTokensPerSecond { get; private set; }
 
-    public GameBrainService(IOptions<AppSettings> settings, IHardwareDetectionService hardware, ILogger<GameBrainService> logger)
+    public GameBrainService(IOptions<AppSettings> settings, IHardwareDetectionService hardware, ContextBus bus, ILogger<GameBrainService> logger)
     {
         _settings = settings.Value;
         _hardware = hardware;
+        _bus = bus;
         _logger = logger;
     }
 
@@ -118,7 +121,22 @@ public class GameBrainService : IGameBrainService
                 _activeInference = linked;
             }
 
-            string payload = JsonSerializer.Serialize(new { vision, state, currentGoal });
+            // P0.3 п.4: цель приходит из шины (её меняет голос), а не из статичного конфига.
+            var effectiveGoal = string.IsNullOrWhiteSpace(_bus.CurrentGoal) ? currentGoal : _bus.CurrentGoal;
+            if (_bus.IsPaused)
+            {
+                _logger.LogInformation("GameBrain: игра на паузе по команде пользователя — решение не генерируется");
+                return null;
+            }
+
+            // P0.3: свежесть зрения и последние события агента уходят в промпт явно.
+            string payload = JsonSerializer.Serialize(new
+            {
+                vision,
+                state,
+                currentGoal = effectiveGoal,
+                context = _bus.BuildGameExtras(_settings.Game.VisionTtlMs)
+            });
 
             var systemPrompt = ThinkingPolicy.ApplyToSystemPrompt(SystemPrompt, _settings.Llm.EnableThinking, _supportsThinkingToggle);
             string fullPrompt =

@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using YuiAssistant.Core.Context;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
 
@@ -15,6 +16,7 @@ public class GameControlService : IGameControlService
 {
     private readonly AppSettings _settings;
     private readonly ILogger<GameControlService> _logger;
+    private readonly ContextBus _bus;
     private HttpListener? _listener;
     private GameActionDto? _latestAction;
     private readonly object _actionLock = new();
@@ -22,9 +24,10 @@ public class GameControlService : IGameControlService
     public event Action<GameVisionDto>? OnVisionReceived;
     public event Action<SmartStateDto>? OnStateReceived;
 
-    public GameControlService(IOptions<AppSettings> settings, ILogger<GameControlService> logger)
+    public GameControlService(IOptions<AppSettings> settings, ContextBus bus, ILogger<GameControlService> logger)
     {
         _settings = settings.Value;
+        _bus = bus;
         _logger = logger;
     }
 
@@ -66,6 +69,7 @@ public class GameControlService : IGameControlService
                 var vision = JsonSerializer.Deserialize<GameVisionDto>(body);
                 if (vision != null)
                 {
+                    _bus.NoteVision();
                     OnVisionReceived?.Invoke(vision);
                     response.StatusCode = 200;
                 }
@@ -76,6 +80,9 @@ public class GameControlService : IGameControlService
                 var state = JsonSerializer.Deserialize<SmartStateDto>(body);
                 if (state != null)
                 {
+                    // P0.3: первый /state = старт игровой сессии → переоценка резидентности.
+                    if (_bus.NoteGameSession())
+                        _logger.LogInformation("GameControl: игровая сессия начата (первый /state)");
                     OnStateReceived?.Invoke(state);
                     response.StatusCode = 200;
                 }
