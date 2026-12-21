@@ -57,6 +57,12 @@ public class VoiceSettings
 
     /// <summary>Скорость речи Piper TTS (1.0 = нормальная).</summary>
     public double TtsSpeed { get; set; } = 1.0;
+    /// <summary>
+    /// P1.4 п.3: простой AEC — микрофон мьютится во время TTS (иначе Юя слышит саму себя).
+    /// Без этого RMS/VAD постоянно срабатывают на собственный голос ассистента.
+    /// </summary>
+    public bool PauseMicDuringTts { get; set; } = true;
+
     public double VadRmsThreshold { get; set; } = 0.02;
     public int VadZeroCrossingThreshold { get; set; } = 150;
 }
@@ -77,6 +83,12 @@ public class GameSettings
 
     /// <summary>P0.3: зрение старше этого TTL помечается в промпте как устаревшее.</summary>
     public int VisionTtlMs { get; set; } = 4000;
+
+    /// <summary>
+    /// P1.4 п.5: уровень Debug для игрового цикла (/state, /vision, /actions, /result)
+    /// включается флагом. По умолчанию Info — иначе лог забивается 2 раза в секунду.
+    /// </summary>
+    public bool VerboseLog { get; set; } = false;
 
     /// <summary>P0.3 п.3: решение старше этого TTL не отправляется в мод (устарело).</summary>
     public int DecisionTtlMs { get; set; } = 10000;

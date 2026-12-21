@@ -26,6 +26,7 @@ public class GameControlService : IGameControlService
     private readonly SkillQueue _skills = new();
 
     /// <summary>P1.1: токен мода (из конфига или сгенерирован при старте).</summary>
+    private readonly bool _verbose;
     public string AuthToken { get; }
 
     public event Action<SmartStateV2Dto>? OnStateV2Received;
@@ -41,6 +42,7 @@ public class GameControlService : IGameControlService
         _actions = new ActionQueue(16, settings.Value.Game.DecisionTtlMs);
         _bus = bus;
         _logger = logger;
+        _verbose = _settings.Game.VerboseLog;
         AuthToken = string.IsNullOrWhiteSpace(_settings.Game.AuthToken)
             ? Guid.NewGuid().ToString("N")
             : _settings.Game.AuthToken.Trim();
@@ -51,6 +53,7 @@ public class GameControlService : IGameControlService
         _listener = new HttpListener();
         _listener.Prefixes.Add($"http://localhost:{_settings.Game.HttpPort}/");
         _listener.Start();
+        if (_verbose) _logger.LogDebug("GameControl: режим verbose-лога включён; /state и /vision пишутся целиком");
         _logger.LogInformation("GameControl HTTP listener started on port {Port}", _settings.Game.HttpPort);
         _logger.LogInformation("MOD-API v2 готов. X-Yui-Token={Token} — пропиши его в конфиге мода", AuthToken);
 

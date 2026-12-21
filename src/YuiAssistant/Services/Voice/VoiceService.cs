@@ -234,6 +234,10 @@ public class VoiceService : IVoiceService
         if (string.IsNullOrWhiteSpace(text)) return;
 
         // Сериализуем синтез: OfflineTts.Generate не потокобезопасен.
+        // P1.4 п.3: простой AEC — мьютим микрофон до окончания воспроизведения.
+        // Без этого RMS/VAD постоянно срабатывают на собственный голос ассистента.
+        var pauseMic = _settings.Voice.PauseMicDuringTts && !IsMicMuted;
+        if (pauseMic) MuteMicrophone(true);
         await _ttsGate.WaitAsync(cancellationToken);
         try
         {
@@ -259,6 +263,7 @@ public class VoiceService : IVoiceService
         finally
         {
             _ttsGate.Release();
+            if (pauseMic) MuteMicrophone(false);
         }
     }
 
