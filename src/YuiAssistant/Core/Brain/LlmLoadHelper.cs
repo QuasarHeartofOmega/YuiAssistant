@@ -77,6 +77,15 @@ public static class LlmLoadHelper
                 }
 
                 logger.LogInformation("{Brain}: загружен, {Stats}", brainName, GgmlNative.StatsSummary());
+
+                // P0.1 п.5: self-check фактического оффлоада (не плана) сразу после загрузки.
+                var gpu = GpuProbe.Detect(logger);
+                var blocks = GgufInspector.TryInspect(modelPath)?.BlockCount ?? 0;
+                logger.LogInformation(
+                    "SELF-CHECK {Brain}: backend={Backend}, offload={Layers}/{Blocks}, ctx={Ctx}, " +
+                    "VRAM free/total={VFree}/{VTotal} MiB, tok/s=замер после первой генерации; {Diagnostics}",
+                    brainName, LlamaNativeLoader.ActiveBackend, attemptLayers, blocks, attemptCtx,
+                    gpu.VramFreeMb, gpu.VramTotalMb, LlamaNativeLoader.GetDiagnostics());
                 return (weights, context, attemptCtx);
             }
             catch (Exception ex)

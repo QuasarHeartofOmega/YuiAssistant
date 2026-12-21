@@ -1,3 +1,4 @@
 <Solution>
   <Project Path="src/YuiAssistant/YuiAssistant.csproj" />
+  <Project Path="tests/YuiAssistant.Tests/YuiAssistant.Tests.csproj" />
 </Solution>

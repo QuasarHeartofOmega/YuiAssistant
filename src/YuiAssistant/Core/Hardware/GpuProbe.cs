@@ -98,7 +98,8 @@ public static class GpuProbe
         AiBackend requested,
         GpuDetectionResult gpu,
         Func<AiBackend, bool> backendFilesAvailable,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        Func<AiBackend, string?>? backendFilesDiagnostics = null)
     {
         var order = requested switch
         {
@@ -112,7 +113,9 @@ public static class GpuProbe
         {
             if (candidate != AiBackend.Cpu && !backendFilesAvailable(candidate))
             {
-                logger?.LogWarning("Бэкенд {Backend} пропущен: нативные библиотеки не найдены", candidate);
+                // P0.1: не «не найдены», а что именно не прошло фильтр и что лежит в каталогах.
+                logger?.LogWarning("Бэкенд {Backend} пропущен: нативные библиотеки не найдены. {Layout}",
+                    candidate, backendFilesDiagnostics?.Invoke(candidate) ?? "диагностика недоступна");
                 continue;
             }
 

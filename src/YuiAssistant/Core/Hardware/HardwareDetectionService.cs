@@ -49,7 +49,8 @@ public class HardwareDetectionService : IHardwareDetectionService
         LlamaNativeLoader.Initialize(_logger);
 
         // Цепочка кандидатов с проверкой файлов и драйверов (CUDA → Vulkan → CPU).
-        var selected = GpuProbe.SelectBackend(requested, Gpu, LlamaNativeLoader.HasBackendFiles, _logger);
+        var selected = GpuProbe.SelectBackend(requested, Gpu, LlamaNativeLoader.HasBackendFiles, _logger,
+            LlamaNativeLoader.DescribeBackendFiles);
 
         // Пробная загрузка ДО первого P/Invoke LLamaSharp; при неудаче — следующий кандидат.
         var chain = selected switch
@@ -95,6 +96,15 @@ public class HardwareDetectionService : IHardwareDetectionService
 
         _logger.LogInformation("Активный бэкенд: {Backend}; {Diagnostics}",
             ActiveBackend, LlamaNativeLoader.GetDiagnostics());
+
+        // P0.1 п.5: строка self-check при старте — backend/VRAM/RAM/рантаймы сразу в логе,
+        // offload и tok/s добавляются после загрузки модели и первой генерации (LlmLoadHelper/Brain).
+        var ram = GpuProbe.GetRamStatus();
+        _logger.LogInformation(
+            "SELF-CHECK backend={Backend}, VRAM free/total={VFree}/{VTotal} MiB, RAM free/total={RFree}/{RTotal} MiB, " +
+            "vulkan={Vulkan}, legacyAmd={Legacy}, offload=план на модель, tok/s=n/a до первой генерации; {Diagnostics}",
+            ActiveBackend, Gpu.VramFreeMb, Gpu.VramTotalMb, ram.FreeMb, ram.TotalMb,
+            Gpu.HasVulkanRuntime, Gpu.IsLegacyAmd, LlamaNativeLoader.GetDiagnostics());
     }
 
     public ModelLoadPlan PlanModelLoad(string modelPath, int requestedContextSize, int batchSize)

@@ -62,32 +62,41 @@ public static class LlamaNativeLoader
         }
     }
 
-    /// <summary>Есть ли на диске файлы выбранного бэкенда.</summary>
+    /// <summary>
+    /// P0.1: есть ли на диске файлы выбранного бэкенда — требования ПО БЭКЕНДУ
+    /// (<see cref="LlamaBackendLayout"/>), а не «ggml-cpu для всех». Прежняя проверка
+    /// требовала ggml-cpu*.dll и cudart/cublas, которых в GPU-пакетах 0.30.0 нет,
+    /// поэтому HasBackendFiles(Vulkan/Cuda12) всегда возвращал false → всегда CPU.
+    /// Файловый фильтр — лишь быстрый отсев; истина — пробная загрузка (TryProbeBackend).
+    /// </summary>
     public static bool HasBackendFiles(AiBackend backend)
     {
         foreach (var dir in GetCandidateDirectories(backend))
         {
-            if (!Directory.Exists(dir)) continue;
-            if (!File.Exists(Path.Combine(dir, "llama.dll"))) continue;
-            if (!Directory.EnumerateFiles(dir, "ggml-cpu*.dll").Any()) continue;
-
-            if (backend == AiBackend.Cuda12 &&
-                (!File.Exists(Path.Combine(dir, "cudart64_12.dll")) ||
-                 !File.Exists(Path.Combine(dir, "cublas64_12.dll"))))
-                continue;
-
-            if (backend == AiBackend.Vulkan &&
-                !File.Exists(Path.Combine(dir, "ggml-vulkan.dll")))
-                continue;
-
-            if (backend == AiBackend.Cuda12 &&
-                !File.Exists(Path.Combine(dir, "ggml-cuda.dll")))
-                continue;
-
-            return true;
+            if (LlamaBackendLayout.IsSatisfied(dir, backend, out _))
+                return true;
         }
 
         return false;
+    }
+
+    /// <summary>P0.1: каталоги-кандидаты бэкенда (диагностика/тесты).</summary>
+    public static IEnumerable<string> GetBackendCandidateDirectories(AiBackend backend) =>
+        GetCandidateDirectories(backend);
+
+    /// <summary>
+    /// P0.1: диагностика вместо голого «не найдены» — листинг каталогов-кандидатов и
+    /// конкретный отсутствующий файл. Экономит часы отладки на машинах пользователей.
+    /// </summary>
+    public static string DescribeBackendFiles(AiBackend backend)
+    {
+        var parts = new List<string>();
+        foreach (var dir in GetCandidateDirectories(backend))
+        {
+            LlamaBackendLayout.IsSatisfied(dir, backend, out var missing);
+            parts.Add($"{LlamaBackendLayout.Describe(dir)}; не хватает: {missing ?? "—"}");
+        }
+        return string.Join(" | ", parts);
     }
 
     /// <summary>
@@ -117,9 +126,11 @@ public static class LlamaNativeLoader
             if (!HasBackendFiles(backend))
             {
                 _logger?.LogWarning(
-                    "Бэкенд {Backend}: нативные файлы не найдены. Искали в: {Dirs}. " +
+                    "Бэкенд {Backend}: нативные файлы не найдены. Требуется: {Required}. Фактически: {Layout}. " +
                     "Выполните dotnet restore и пересоберите с LlamaGpuBackends, включающим этот бэкенд (PLAN.md п.5).",
-                    backend, string.Join("; ", GetCandidateDirectories(backend)));
+                    backend,
+                    string.Join(", ", LlamaBackendLayout.RequiredFiles(backend).Concat(LlamaBackendLayout.RequiredPatterns(backend))),
+                    DescribeBackendFiles(backend));
                 return false;
             }
 
@@ -254,18 +265,11 @@ public static class LlamaNativeLoader
 
     private static void PreloadDependencies(string directory)
     {
-        // Порядок важен: ggml-base <- ggml <- ggml-cpu <- backend <- llama.
-        var deps = new List<string> { "ggml-base", "ggml", "ggml-cpu" };
-
-        switch (ActiveBackend)
-        {
-            case AiBackend.Cuda12:
-                deps.AddRange(new[] { "cudart64_12", "cublasLt64_12", "cublas64_12", "ggml-cuda" });
-                break;
-            case AiBackend.Vulkan:
-                deps.Add("ggml-vulkan");
-                break;
-        }
+        // P0.1: состав и порядок зависимостей — по бэкенду (LlamaBackendLayout.PreloadOrder):
+        // ggml-base → ggml → (ggml-cpu только для Cpu) → ggml-vulkan|ggml-cuda → llama.
+        // Отсутствующий файл молча пропускаем: для GPU-наборов 0.30.0 это норма
+        // (CPU вкомпилирован в ggml.dll, CUDA-рантайм слинкован статически).
+        var deps = LlamaBackendLayout.PreloadOrder(ActiveBackend).ToList();
 
         foreach (var dep in deps)
         {
