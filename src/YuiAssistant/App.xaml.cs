@@ -120,7 +120,7 @@ public partial class App : Application
             {
                 try
                 {
-                    await orchestrator.SwapToGameAsync(token).ConfigureAwait(false);
+                    // P0.3: нужный мозг и резидентность обеспечивает полоса Game — ручной SwapToGame не нужен.
                     var action = await gameBrain.DecideActionAsync(
                         _latestVision ?? new GameVisionDto(), state, settings.Game.Goal, token).ConfigureAwait(false);
                     if (action != null)
@@ -132,7 +132,7 @@ public partial class App : Application
                     logger.LogError(ex, "Ошибка игрового цикла (state → GameBrain → action)");
                 }
                 return null;
-            }, QueuePriority.Low, ct);
+            }, QueuePriority.Low, ct, BrainType.Game);
         };
 
         _ = Task.Run(async () =>

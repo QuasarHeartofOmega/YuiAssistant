@@ -1,177 +1,333 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using YuiAssistant.Core.Hardware;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
 
 namespace YuiAssistant.Core.Orchestrator;
 
+/// <summary>
+/// P0.3: оркестратор v2.
+///  • две полосы (ChatLane/GameLane) со своими семафорами: в Dual работают ОДНОВРЕМЕННО,
+///    в Swap сериализуются глобальным гейтом с выгрузкой/загрузкой моделей;
+///  • System.Threading.Channels вместо PriorityQueue + polling Task.Delay(30):
+///    стабильный FIFO внутри приоритета, три уровня (Preemptive/Normal/Low);
+///  • coalescing игровых решений: новое /state вытесняет ещё не начатое, устаревшие по TTL
+///    не уходят в мод;
+///  • авторезидентность через ResidentPolicy (оценка по метаданным GGUF, без загрузки);
+///  • в Swap голосовой Preemptive отменяет игровой инференс, в Dual — не вытесняет игру.
+/// </summary>
 public class OrchestratorService : IOrchestratorService, IDisposable
 {
-    private sealed record WorkItem(Func<CancellationToken, Task> Body, TaskCompletionSource<object?> Source);
+    private sealed class WorkItem
+    {
+        public Func<CancellationToken, Task> Body = null!;
+        public TaskCompletionSource<object?> Source = null!;
+        public QueuePriority Priority;
+        public readonly DateTime EnqueuedAtUtc = DateTime.UtcNow;
+        public int Superseded;
+    }
+
+    private sealed class Lane
+    {
+        /// <summary>0 = Preemptive, 1 = Normal, 2 = Low. Channel даёт стабильный FIFO.</summary>
+        public readonly Channel<WorkItem>[] Queues =
+        {
+            Channel.CreateUnbounded<WorkItem>(),
+            Channel.CreateUnbounded<WorkItem>(),
+            Channel.CreateUnbounded<WorkItem>()
+        };
+
+        public readonly SemaphoreSlim Gate = new(1, 1);
+        public WorkItem? PendingGame;
+    }
 
     private readonly IBrainService _chatBrain;
     private readonly IGameBrainService _gameBrain;
+    private readonly IHardwareDetectionService _hardware;
+    private readonly AppSettings _settings;
     private readonly ILogger<OrchestratorService> _logger;
 
+    private readonly Dictionary<BrainType, Lane> _lanes = new()
+    {
+        [BrainType.Chat] = new Lane(),
+        [BrainType.Game] = new Lane()
+    };
+
     private readonly SemaphoreSlim _swapGate = new(1, 1);
-    private readonly object _queueLock = new();
-    private readonly PriorityQueue<WorkItem, int> _queue = new();
+    private readonly SemaphoreSlim _residencyGate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
+    private readonly List<Task> _workers = new();
+    private readonly object _stateLock = new();
 
     private BrainType? _loadedBrain;
-    private Task? _worker;
+    private ResidencyMode _residency = ResidencyMode.Swap;
+    private bool _residencyResolved;
+    private CancellationTokenSource? _activeGameCts;
 
     public BrainType ActiveBrain => _loadedBrain ?? BrainType.Game;
+    public ResidencyMode Residency => _residency;
 
     public OrchestratorService(
         IBrainService chatBrain,
         IGameBrainService gameBrain,
+        IHardwareDetectionService hardware,
+        IOptions<AppSettings> settings,
         ILogger<OrchestratorService> logger)
     {
         _chatBrain = chatBrain;
         _gameBrain = gameBrain;
+        _hardware = hardware;
+        _settings = settings.Value;
         _logger = logger;
 
-        _worker = Task.Run(() => ProcessQueueAsync(_cts.Token));
+        _workers.Add(Task.Run(() => RunLaneAsync(BrainType.Chat, _cts.Token)));
+        _workers.Add(Task.Run(() => RunLaneAsync(BrainType.Game, _cts.Token)));
     }
 
-    public Task EnqueueAsync<T>(
-        Func<CancellationToken, Task<T>> taskFunc,
-        QueuePriority priority,
-        CancellationToken cancellationToken)
+    public Task<T> EnqueueAsync<T>(Func<CancellationToken, Task<T>> taskFunc, QueuePriority priority,
+        CancellationToken cancellationToken, BrainType lane = BrainType.Chat)
     {
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var item = new WorkItem(async ct =>
+        var item = new WorkItem
         {
-            try
+            Priority = priority,
+            Source = tcs,
+            Body = async ct =>
             {
-                T result = await taskFunc(ct).ConfigureAwait(false);
-                tcs.TrySetResult(result);
+                try { tcs.TrySetResult(await taskFunc(ct).ConfigureAwait(false)); }
+                catch (OperationCanceledException) { tcs.TrySetCanceled(ct); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
             }
-            catch (OperationCanceledException)
-            {
-                tcs.TrySetCanceled(ct);
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        }, tcs);
-
-        int rank = priority switch
-        {
-            QueuePriority.Preemptive => 0,
-            QueuePriority.Normal => 1,
-            _ => 2
         };
 
-        lock (_queueLock)
+        var l = _lanes[lane];
+        lock (_stateLock)
         {
-            _queue.Enqueue(item, rank);
+            // P0.3 п.3: coalescing — в игровой полосе ждёт только последнее решение.
+            if (lane == BrainType.Game)
+            {
+                if (l.PendingGame is { } old && Interlocked.CompareExchange(ref old.Superseded, 1, 0) == 0)
+                {
+                    old.Source.TrySetCanceled();
+                    _logger.LogDebug("GameLane: предыдущее решение вытеснено более свежим /state");
+                }
+                l.PendingGame = item;
+            }
         }
 
-        // PLAN.md п.11: без ContinueWith(t => t.Result) — отмена/ошибка пробрасываются
-        // напрямую, а не оборачиваются в AggregateException.
+        var rank = priority switch { QueuePriority.Preemptive => 0, QueuePriority.Normal => 1, _ => 2 };
+        l.Queues[rank].Writer.TryWrite(item);
+
+        // P0.3 п.5: в Swap голос вытесняет игру отменой; в Dual обе полосы живут независимо.
+        if (lane == BrainType.Chat && priority == QueuePriority.Preemptive && _residency == ResidencyMode.Swap)
+        {
+            var active = _activeGameCts;
+            if (active != null)
+            {
+                _logger.LogInformation("Swap: голосовой запрос отменяет игровой инференс");
+                try { active.Cancel(); } catch (ObjectDisposedException) { /* уже завершён */ }
+            }
+        }
+
         return AwaitResultAsync(tcs.Task);
 
-        async Task<T> AwaitResultAsync(Task<object?> task) =>
-            (T)(await task.ConfigureAwait(false))!;
+        async Task<T> AwaitResultAsync(Task<object?> task) => (T)(await task.ConfigureAwait(false))!;
     }
 
-    public async Task SwapToChatAsync(CancellationToken cancellationToken)
+    public async Task SwapToChatAsync(CancellationToken cancellationToken) => await SwapAsync(BrainType.Chat, cancellationToken).ConfigureAwait(false);
+
+    public async Task SwapToGameAsync(CancellationToken cancellationToken) => await SwapAsync(BrainType.Game, cancellationToken).ConfigureAwait(false);
+
+    private async Task SwapAsync(BrainType target, CancellationToken ct)
     {
-        await _swapGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await EnsureResidencyAsync(ct).ConfigureAwait(false);
+        if (_residency == ResidencyMode.Dual) return; // обе модели уже резидентны
+
+        await _swapGate.WaitAsync(ct).ConfigureAwait(false);
+        try { await EnsureBrainUnsafeAsync(target, ct).ConfigureAwait(false); }
+        finally { _swapGate.Release(); }
+    }
+
+    public async Task ReevaluateResidencyAsync(CancellationToken cancellationToken)
+    {
+        await _residencyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_loadedBrain == BrainType.Chat)
-                return;
-
-            _logger.LogInformation("Swapping to ChatBrain (1.5B)...");
-
-            if (_loadedBrain == BrainType.Game)
-                await _gameBrain.UnloadAsync(cancellationToken).ConfigureAwait(false);
-
-            _loadedBrain = null;
-
-            await _chatBrain.InitializeAsync(cancellationToken).ConfigureAwait(false);
-            _loadedBrain = BrainType.Chat;
-
-            _logger.LogInformation("ChatBrain loaded successfully.");
+            var previous = _residency;
+            var hadDecision = _residencyResolved;
+            _residencyResolved = false;
+            await ResolveResidencyUnsafeAsync(cancellationToken).ConfigureAwait(false);
+            if (hadDecision && previous != _residency)
+                _logger.LogWarning("Residency изменён: {Old} → {New} (переоценка бюджета памяти)", previous, _residency);
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Ошибка переключения на ChatBrain.");
-            throw;
-        }
-        finally
-        {
-            _swapGate.Release();
-        }
+        finally { _residencyGate.Release(); }
     }
 
-    public async Task SwapToGameAsync(CancellationToken cancellationToken)
+    private async Task EnsureResidencyAsync(CancellationToken ct)
     {
-        await _swapGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (_loadedBrain == BrainType.Game)
-                return;
-
-            _logger.LogInformation("Swapping to GameBrain (3B)...");
-
-            if (_loadedBrain == BrainType.Chat)
-                await _chatBrain.UnloadAsync(cancellationToken).ConfigureAwait(false);
-
-            _loadedBrain = null;
-
-            await _gameBrain.InitializeAsync(cancellationToken).ConfigureAwait(false);
-            _loadedBrain = BrainType.Game;
-
-            _logger.LogInformation("GameBrain loaded successfully.");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Ошибка переключения на GameBrain.");
-            throw;
-        }
-        finally
-        {
-            _swapGate.Release();
-        }
+        if (_residencyResolved) return;
+        await _residencyGate.WaitAsync(ct).ConfigureAwait(false);
+        try { await ResolveResidencyUnsafeAsync(ct).ConfigureAwait(false); }
+        finally { _residencyGate.Release(); }
     }
 
-    private async Task ProcessQueueAsync(CancellationToken cancellationToken)
+    private async Task ResolveResidencyUnsafeAsync(CancellationToken ct)
     {
-        while (!cancellationToken.IsCancellationRequested)
+        if (_residencyResolved) return;
+
+        var hw = _settings.Hardware;
+        var llm = _settings.Llm;
+        var configured = ResidentPolicy.ParseMode(hw.Residency);
+        var chatInfo = GgufInspector.TryInspect(ResolvePath(llm.ChatModelPath));
+        var gameInfo = GgufInspector.TryInspect(ResolvePath(llm.GameModelPath));
+
+        if (chatInfo == null || gameInfo == null)
+        {
+            _residency = configured == ResidencyMode.Dual ? ResidencyMode.Dual : ResidencyMode.Swap;
+            _logger.LogWarning("Residency={Mode}: метаданные GGUF недоступны (модель-заглушка?) — консервативный режим", _residency);
+        }
+        else
+        {
+            var gpu = _hardware.Gpu;
+            var ram = GpuProbe.GetRamStatus();
+            var vramBudget = ResidentPolicy.BudgetMb(gpu.VramFreeMb, gpu.VramTotalMb, hw.MemoryShareIdle, hw.MemoryShareBusy, hw.IdleThreshold, hw.VramReserveMb);
+            var ramBudget = ResidentPolicy.BudgetMb(ram.FreeMb, ram.TotalMb, hw.MemoryShareIdle, hw.MemoryShareBusy, hw.IdleThreshold, hw.RamReserveMb);
+            var cpu = _hardware.ActiveBackend == AiBackend.Cpu;
+
+            var decision = ResidentPolicy.Decide(configured,
+                ResidentPolicy.Estimate("chat", chatInfo, llm.ContextSize, llm.BatchSize),
+                ResidentPolicy.Estimate("game", gameInfo, llm.ContextSize, llm.BatchSize),
+                vramBudget, ramBudget, cpu, CpuCapabilityProbe.PhysicalCoreCount(_logger), ram.TotalMb,
+                ctx => (ResidentPolicy.Estimate("chat", chatInfo, ctx, llm.BatchSize),
+                        ResidentPolicy.Estimate("game", gameInfo, ctx, llm.BatchSize)));
+
+            _residency = decision.Mode;
+            _logger.LogInformation("Residency={Mode} (ctx chat={ChatCtx} game={GameCtx}, partial={Partial}): {Reason}",
+                decision.Mode, decision.ChatCtx, decision.GameCtx, decision.GamePartialOffload, decision.Reason);
+        }
+
+        if (_residency == ResidencyMode.Dual)
+        {
+            await _chatBrain.InitializeAsync(ct).ConfigureAwait(false);
+            await _gameBrain.InitializeAsync(ct).ConfigureAwait(false);
+            lock (_stateLock) { _loadedBrain = BrainType.Game; }
+            _logger.LogInformation("Dual: обе модели резидентны, полосы Chat/Game работают параллельно");
+        }
+
+        _residencyResolved = true;
+    }
+
+    private static string ResolvePath(string path) =>
+        Path.IsPathRooted(path) ? path : Path.Combine(AppContext.BaseDirectory, path);
+
+    /// <summary>Загрузка нужного мозга БЕЗ глобального гейта (вызывается под ним).</summary>
+    private async Task EnsureBrainUnsafeAsync(BrainType target, CancellationToken ct)
+    {
+        if (_loadedBrain == target) return;
+        if (_loadedBrain == BrainType.Game) await _gameBrain.UnloadAsync(ct).ConfigureAwait(false);
+        else if (_loadedBrain == BrainType.Chat) await _chatBrain.UnloadAsync(ct).ConfigureAwait(false);
+        lock (_stateLock) { _loadedBrain = null; }
+
+        if (target == BrainType.Chat) await _chatBrain.InitializeAsync(ct).ConfigureAwait(false);
+        else await _gameBrain.InitializeAsync(ct).ConfigureAwait(false);
+
+        lock (_stateLock) { _loadedBrain = target; }
+        _logger.LogInformation("Swap: загружен {Brain}", target);
+    }
+
+    private async Task RunLaneAsync(BrainType lane, CancellationToken ct)
+    {
+        var l = _lanes[lane];
+        var ttl = TimeSpan.FromMilliseconds(Math.Max(1000, _settings.Game.DecisionTtlMs));
+
+        while (!ct.IsCancellationRequested)
         {
             WorkItem? item = null;
-
-            lock (_queueLock)
-            {
-                if (_queue.Count > 0)
-                    item = _queue.Dequeue();
-            }
+            foreach (var q in l.Queues)
+                if (q.Reader.TryRead(out var got)) { item = got; break; }
 
             if (item == null)
             {
-                try { await Task.Delay(30, cancellationToken).ConfigureAwait(false); }
+                try
+                {
+                    var waits = l.Queues.Select(q => q.Reader.WaitToReadAsync(ct).AsTask()).ToArray();
+                    await Task.WhenAny(waits).ConfigureAwait(false);
+                }
                 catch (OperationCanceledException) { break; }
+                continue;
+            }
+
+            if (Interlocked.CompareExchange(ref item.Superseded, 0, 0) == 1)
+            {
+                item.Source.TrySetCanceled();
+                continue;
+            }
+
+            if (lane == BrainType.Game && DateTime.UtcNow - item.EnqueuedAtUtc > ttl)
+            {
+                _logger.LogDebug("GameLane: решение устарело (TTL {Ttl} мс) — в мод не отправляется", ttl.TotalMilliseconds);
+                item.Source.TrySetCanceled();
                 continue;
             }
 
             try
             {
-                await item.Body(cancellationToken).ConfigureAwait(false);
+                await ExecuteAsync(lane, item, ct).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) { item.Source.TrySetCanceled(); }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Ошибка выполнения задачи SmartQueue.");
+                _logger.LogError(ex, "Ошибка выполнения задачи полосы {Lane}", lane);
                 item.Source.TrySetException(ex);
             }
+            finally
+            {
+                if (lane == BrainType.Game)
+                    lock (_stateLock) { if (ReferenceEquals(l.PendingGame, item)) l.PendingGame = null; }
+            }
+        }
+    }
+
+    private async Task ExecuteAsync(BrainType lane, WorkItem item, CancellationToken ct)
+    {
+        await EnsureResidencyAsync(ct).ConfigureAwait(false);
+        var l = _lanes[lane];
+
+        if (_residency == ResidencyMode.Dual)
+        {
+            // Параллельно между полосами, последовательно внутри полосы.
+            await l.Gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                lock (_stateLock) { _loadedBrain = lane; }
+                await item.Body(ct).ConfigureAwait(false);
+            }
+            finally { l.Gate.Release(); }
+            return;
+        }
+
+        await _swapGate.WaitAsync(ct).ConfigureAwait(false);
+        CancellationTokenSource? linked = null;
+        try
+        {
+            await EnsureBrainUnsafeAsync(lane, ct).ConfigureAwait(false);
+            linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (lane == BrainType.Game) _activeGameCts = linked;
+            await item.Body(linked.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (lane == BrainType.Game) _activeGameCts = null;
+            linked?.Dispose();
+            _swapGate.Release();
         }
     }
 
@@ -180,17 +336,15 @@ public class OrchestratorService : IOrchestratorService, IDisposable
         try
         {
             _cts.Cancel();
-
-            lock (_queueLock)
+            foreach (var lane in _lanes.Values)
             {
-                while (_queue.Count > 0)
+                foreach (var q in lane.Queues)
                 {
-                    var item = _queue.Dequeue();
-                    item.Source.TrySetCanceled();
+                    q.Writer.TryComplete();
+                    while (q.Reader.TryRead(out var item)) item.Source.TrySetCanceled();
                 }
             }
-
-            _worker?.Wait(TimeSpan.FromSeconds(3));
+            Task.WaitAll(_workers.ToArray(), TimeSpan.FromSeconds(3));
         }
         catch (Exception ex)
         {
@@ -200,6 +354,8 @@ public class OrchestratorService : IOrchestratorService, IDisposable
         {
             _cts.Dispose();
             _swapGate.Dispose();
+            _residencyGate.Dispose();
+            foreach (var lane in _lanes.Values) lane.Gate.Dispose();
         }
     }
 }

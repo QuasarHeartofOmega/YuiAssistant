@@ -279,10 +279,13 @@ public class MainViewModel : INotifyPropertyChanged
             // детерминированно, без обращения к LLM.
             if (await TryHandleRememberCommandAsync(userMessage))
                 return;
-            await _orchestrator.SwapToChatAsync(_cts.Token);
-
+            // P0.3 п.2: ВСЕ обращения к мозгам — только через оркестратор. Прямой вызов
+            // SwapToChatAsync + GenerateResponseAsync миновал очередь: игровой воркер мог
+            // выгрузить ChatBrain посреди генерации ответа. Голос = Preemptive в полосе Chat.
             var memoryContext = await BuildMemoryContextAsync(userMessage);
-            string response = await _chatBrain.GenerateResponseAsync(memoryContext, userMessage, ChatTemperature, _cts.Token);
+            string response = await _orchestrator.EnqueueAsync(
+                token => _chatBrain.GenerateResponseAsync(memoryContext, userMessage, ChatTemperature, token),
+                QueuePriority.Preemptive, _cts.Token, BrainType.Chat);
 
             var (isCommand, command) = TryParseCommand(response);
             string finalResponse = response;
