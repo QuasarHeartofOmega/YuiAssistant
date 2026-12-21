@@ -112,6 +112,7 @@ public partial class App : Application
         var bus = provider.GetRequiredService<Core.Context.ContextBus>();
 
         // P1.1: мост контракта v2 — состояние/зрение/события будят GameLane, решение = навык.
+        var v2Settings = provider.GetRequiredService<IOptions<AppSettings>>().Value;
         var control = provider.GetRequiredService<IGameControlService>();
         var gameBrainV2 = provider.GetRequiredService<IGameBrainService>();
         SmartStateV2Dto? lastStateV2 = null;
@@ -123,7 +124,7 @@ public partial class App : Application
             if (state == null) return;
             _ = orchestrator.EnqueueAsync<object?>(async token =>
             {
-                var skill = await gameBrainV2.DecideSkillAsync(state, lastVisionV2, settings.Game.Goal, token).ConfigureAwait(false);
+                var skill = await gameBrainV2.DecideSkillAsync(state, lastVisionV2, v2Settings.Game.Goal, token).ConfigureAwait(false);
                 if (skill != null) await control.SendSkillAsync(skill, token).ConfigureAwait(false);
                 return null;
             }, QueuePriority.Normal, ct, BrainType.Game);
