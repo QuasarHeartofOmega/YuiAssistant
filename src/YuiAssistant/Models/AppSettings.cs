@@ -15,6 +15,19 @@ public class LlmSettings
     public string GameModelPath { get; set; } = "ModelsData/qwen2.5-coder-3b-instruct-q4_k_m.gguf";
     public int ContextSize { get; set; } = 4096;
     public int BatchSize { get; set; } = 512;
+
+    /// <summary>
+    /// P0.2 п.1: FlashAttention — меньше compute-buffer и быстрее промпт-процессинг.
+    /// При ошибке загрузки LlmLoadHelper повторяет попытку с выключенной FA (явный fallback в логе).
+    /// </summary>
+    public bool FlashAttention { get; set; } = true;
+
+    /// <summary>
+    /// P0.2 п.2: квантование KV-кэша ("q8_0" | "f16" | "q4_0"). Применяется только при
+    /// FlashAttention=true (llama.cpp требует FA для квантованного V-кэша); неизвестное
+    /// значение трактуется как f16 с пояснением в логе.
+    /// </summary>
+    public string KvCacheQuant { get; set; } = "q8_0";
     public string[] StopSequences { get; set; } = new[] { "<|im_end|>", "<|endoftext|>" };
 
     /// <summary>
