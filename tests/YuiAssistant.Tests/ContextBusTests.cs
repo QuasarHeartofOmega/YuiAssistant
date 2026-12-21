@@ -62,7 +62,7 @@ public sealed class ContextBusTests
         Assert.True(bus.IsVisionStale(4000)); // зрения ещё не было
         bus.NoteVision();
         Assert.False(bus.IsVisionStale(4000));
-        Assert.True(bus.IsVisionStale(0)); // ttl клампится до 500 мс, но 0 → тоже stale через 500мс? нет: свежее
+        Assert.False(bus.IsVisionStale(0)); // ttl клампится до 500 мс — только что полученное зрение свежее
     }
 
     [Fact]

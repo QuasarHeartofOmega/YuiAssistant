@@ -7,6 +7,7 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using YuiAssistant.Core.Context;
 using YuiAssistant.Core.Hardware;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
@@ -54,6 +55,7 @@ public class OrchestratorService : IOrchestratorService, IDisposable
     private readonly IHardwareDetectionService _hardware;
     private readonly AppSettings _settings;
     private readonly ILogger<OrchestratorService> _logger;
+    private readonly ContextBus _bus;
 
     private readonly Dictionary<BrainType, Lane> _lanes = new()
     {
@@ -80,12 +82,14 @@ public class OrchestratorService : IOrchestratorService, IDisposable
         IGameBrainService gameBrain,
         IHardwareDetectionService hardware,
         IOptions<AppSettings> settings,
+        ContextBus bus,
         ILogger<OrchestratorService> logger)
     {
         _chatBrain = chatBrain;
         _gameBrain = gameBrain;
         _hardware = hardware;
         _settings = settings.Value;
+        _bus = bus;
         _logger = logger;
 
         _workers.Add(Task.Run(() => RunLaneAsync(BrainType.Chat, _cts.Token)));
@@ -223,6 +227,7 @@ public class OrchestratorService : IOrchestratorService, IDisposable
         }
 
         _residencyResolved = true;
+        _bus.SetResidency(_residency);
     }
 
     private static string ResolvePath(string path) =>

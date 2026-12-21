@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using YuiAssistant.Core.Context;
 using YuiAssistant.Core.Logging;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
@@ -23,9 +24,8 @@ public class MainViewModel : INotifyPropertyChanged
 {
     private readonly IOrchestratorService _orchestrator;
     private readonly IBrainService _chatBrain;
-    private readonly IGameBrainService _gameBrain;
     private readonly IVoiceService _voiceService;
-    private readonly IGameControlService _gameControl;
+    private readonly ContextBus _bus;
     private readonly IExecutorService _executorService;
     private readonly IMemoryService _memory;
     private readonly AvatarService _avatar;
@@ -90,6 +90,51 @@ public class MainViewModel : INotifyPropertyChanged
         set { _statusDotColor = value; OnPropertyChanged(); }
     }
 
+    /// <summary>P0.3 п.4: текущая цель игры (меняется голосом) — для UI.</summary>
+    public string GameGoal => _bus?.CurrentGoal ?? string.Empty;
+
+    /// <summary>P0.3: фактический режим резидентности (Dual/Swap) — для UI.</summary>
+    public string ResidencyText => _bus?.Residency.ToString() ?? "Swap";
+
+    private void OnContextChanged()
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null) return;
+        dispatcher.Invoke(() =>
+        {
+            UpdateStatusIndicators();
+            OnPropertyChanged(nameof(GameGoal));
+            OnPropertyChanged(nameof(ResidencyText));
+        });
+    }
+
+    /// <summary>P0.3 п.4: применение игрового интента (голос/JSON модели) к шине контекста.</summary>
+    private bool ApplyGoalIntent(GoalIntent intent)
+    {
+        string reply;
+        switch (intent.Kind)
+        {
+            case GoalIntentKind.SetGoal:
+                _bus.SetGoal(intent.Goal, intent.Reason);
+                reply = $"Принял. Новая цель: {intent.Goal}.";
+                break;
+            case GoalIntentKind.Pause:
+                _bus.Pause(intent.Reason);
+                reply = "Остановил игру. Скажи «продолжай», когда нужно.";
+                break;
+            case GoalIntentKind.Resume:
+                _bus.Resume(intent.Reason);
+                reply = "Продолжаю игру.";
+                break;
+            default:
+                return false;
+        }
+        ChatHistory.Add(new ChatMessage { Role = "Юи", Message = reply });
+        _logger.LogInformation("GAME_INTENT: {Kind} {Goal}", intent.Kind, intent.Goal);
+        _ = _voiceService.SpeakAsync(reply, _cts.Token);
+        return true;
+    }
+
     private double _chatTemperature = 0.5; // PLAN.md п.7; перекрывается Llm:ChatTemperature
     public double ChatTemperature
     {
@@ -130,9 +175,8 @@ public class MainViewModel : INotifyPropertyChanged
     public MainViewModel(
         IOrchestratorService orchestrator,
         IBrainService chatBrain,
-        IGameBrainService gameBrain,
         IVoiceService voiceService,
-        IGameControlService gameControl,
+        ContextBus bus,
         IExecutorService executorService,
         IMemoryService memory,
         AvatarService avatar,
@@ -142,9 +186,9 @@ public class MainViewModel : INotifyPropertyChanged
     {
         _orchestrator = orchestrator;
         _chatBrain = chatBrain;
-        _gameBrain = gameBrain;
         _voiceService = voiceService;
-        _gameControl = gameControl;
+        _bus = bus;
+        _bus.Changed += OnContextChanged;
         _executorService = executorService;
         _memory = memory;
         _avatar = avatar;
@@ -210,6 +254,13 @@ public class MainViewModel : INotifyPropertyChanged
         };
 
         StatusDotColor = new SolidColorBrush(color);
+
+        // P0.3: смена Dual/Swap и цель игры видны в статусе — UI уведомляется шиной.
+        var bus = _bus;
+        if (bus != null)
+            StatusText += bus.GameSessionActive
+                ? $" · {(bus.IsPaused ? "игра: пауза" : "игра: " + bus.CurrentGoal)} · {bus.Residency}"
+                : $" · {bus.Residency}";
     }
 
     private async Task InitializeAsync()
@@ -279,6 +330,11 @@ public class MainViewModel : INotifyPropertyChanged
             // детерминированно, без обращения к LLM.
             if (await TryHandleRememberCommandAsync(userMessage))
                 return;
+
+            // P0.3 п.4: игровые интенты голоса — детерминированно, без обращения к LLM.
+            var phrase = GoalIntentParser.ParseUserPhrase(userMessage);
+            if (phrase.Kind != GoalIntentKind.None && ApplyGoalIntent(phrase))
+                return;
             // P0.3 п.2: ВСЕ обращения к мозгам — только через оркестратор. Прямой вызов
             // SwapToChatAsync + GenerateResponseAsync миновал очередь: игровой воркер мог
             // выгрузить ChatBrain посреди генерации ответа. Голос = Preemptive в полосе Chat.
@@ -286,6 +342,11 @@ public class MainViewModel : INotifyPropertyChanged
             string response = await _orchestrator.EnqueueAsync(
                 token => _chatBrain.GenerateResponseAsync(memoryContext, userMessage, ChatTemperature, token),
                 QueuePriority.Preemptive, _cts.Token, BrainType.Chat);
+
+            // P0.3 п.4: модель могла вернуть игровую команду (game_goal/pause/resume).
+            var modelIntent = GoalIntentParser.ParseModelCommand(response);
+            if (modelIntent.Kind != GoalIntentKind.None && ApplyGoalIntent(modelIntent))
+                return;
 
             var (isCommand, command) = TryParseCommand(response);
             string finalResponse = response;
@@ -373,11 +434,14 @@ public class MainViewModel : INotifyPropertyChanged
         try
         {
             var facts = await _memory.RetrieveFactsAsync(userMessage, 3, _cts.Token);
-            if (facts.Count == 0) return string.Empty;
+            // P0.3 п.4: Chat-мозг видит цель/паузу/события агента — «что ты делаешь?» работает.
+            var gameContext = _bus?.BuildChatContext() ?? string.Empty;
+            if (facts.Count == 0) return gameContext;
 
             _logger.LogInformation("Долговременная память: подобрано {Count} факт(ов) для контекста", facts.Count);
             return "Известные факты из долговременной памяти (используй, если они относятся к вопросу):\n- " +
-                   string.Join("\n- ", facts);
+                   string.Join("\n- ", facts) +
+                   (gameContext.Length > 0 ? "\n\n" + gameContext : string.Empty);
         }
         catch (Exception ex)
         {
