@@ -68,6 +68,9 @@ public class GameSettings
 
     /// <summary>Текущая цель для GameBrain (передаётся в каждом решении).</summary>
     public string Goal { get; set; } = "Выживай, исследуй мир и добывай полезные ресурсы.";
+
+    /// <summary>P0.3 п.3: решение старше этого TTL не отправляется в мод (устарело).</summary>
+    public int DecisionTtlMs { get; set; } = 10000;
 }
 
 /// <summary>Долговременная память: семантический поиск и LLM-экстракция фактов (PLAN.md п.10, п.3).</summary>
@@ -130,6 +133,12 @@ public class HardwareSettings
     /// <summary>Порог «система простаивает»: свободно ≥ этой доли от полной памяти.</summary>
     public double IdleThreshold { get; set; } = 0.7;
 
-    /// <summary>Потоки CPU-инференса (0 = половина логических ядер).</summary>
+    /// <summary>Потоки CPU-инференса (0 = авто по физическим ядрам, P0.2 п.3).</summary>
     public int Threads { get; set; } = 0;
+
+    /// <summary>
+    /// P0.3: авторезидентность мозгов — Auto | Dual | Swap.
+    /// Auto: ResidentPolicy оценивает совокупный футпринт обеих моделей по свободной памяти.
+    /// </summary>
+    public string Residency { get; set; } = "Auto";
 }

@@ -44,3 +44,14 @@ public enum AiBackend
     Cuda12,
     Vulkan
 }
+
+/// <summary>
+/// P0.3: авторезидентность двух мозгов. Auto — решает ResidentPolicy по бюджету памяти;
+/// Dual — обе модели в памяти и работают параллельно; Swap — одна модель, полосы сериализуются.
+/// </summary>
+public enum ResidencyMode
+{
+    Auto,
+    Dual,
+    Swap
+}
