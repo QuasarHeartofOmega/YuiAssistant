@@ -363,7 +363,8 @@ public static class GpuProbe
         }
     }
 
-    private static string? RunTool(string fileName, string arguments, int timeoutMs)
+    /// <summary>P0.2: доступно внутри сборки (CpuCapabilityProbe читает WMI тем же способом).</summary>
+    internal static string? RunTool(string fileName, string arguments, int timeoutMs)
     {
         try
         {
