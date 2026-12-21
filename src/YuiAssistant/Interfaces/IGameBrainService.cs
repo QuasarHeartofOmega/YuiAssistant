@@ -23,5 +23,11 @@ public interface IGameBrainService : IDisposable
 
     Task UnloadAsync(CancellationToken cancellationToken);
 
+    /// <summary>P0.4: мозг готов к решению (инициализирован и не отравлен нативным сбоем).</summary>
+    bool IsHealthy { get; }
+
+    /// <summary>P0.4 п.4: soft-перезапуск контекста без потери цели/памяти (веса остаются).</summary>
+    Task SoftRestartAsync(CancellationToken cancellationToken);
+
     double CurrentTokensPerSecond { get; }
 }

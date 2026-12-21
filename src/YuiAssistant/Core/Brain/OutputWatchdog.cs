@@ -13,7 +13,7 @@ public readonly record struct OutputVerdict(bool Degenerate, string Reason)
 
 /// <summary>
 /// P0.4 п.5: watchdog вырожденного вывода. Ловит n-gram-повторы, латиницу в русском ответе,
-/// эхо служебных маркеров и невалидный JSON.这样的 вывод — повод для soft-перезапуска
+/// эхо служебных маркеров и невалидный JSON.Такой вывод — повод для soft-перезапуска
 /// с сохранением транскрипта, а не для «вечного poisoned».
 /// </summary>
 public static class OutputWatchdog

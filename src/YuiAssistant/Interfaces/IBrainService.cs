@@ -18,6 +18,16 @@ public interface IBrainService
     Task<string> GenerateIsolatedAsync(string systemPrompt, string userPrompt, int maxTokens, double temperature, CancellationToken cancellationToken);
 
     Task UnloadAsync(CancellationToken cancellationToken);
+
+    /// <summary>P0.4: мозг готов к инференсу (инициализирован и не отравлен нативным сбоем).</summary>
+    bool IsHealthy { get; }
+
+    /// <summary>
+    /// P0.4 п.4: soft-перезапуск — пересоздание контекста и реплей транскрипта, веса остаются
+    /// в памяти (~1 с). Если весов нет — деградирует в полную инициализацию (hard).
+    /// </summary>
+    Task SoftRestartAsync(CancellationToken cancellationToken);
+
     double CurrentTokensPerSecond { get; }
     void Dispose();
 }

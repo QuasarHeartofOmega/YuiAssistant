@@ -236,13 +236,23 @@ public class OrchestratorService : IOrchestratorService, IDisposable
     /// <summary>Загрузка нужного мозга БЕЗ глобального гейта (вызывается под ним).</summary>
     private async Task EnsureBrainUnsafeAsync(BrainType target, CancellationToken ct)
     {
-        if (_loadedBrain == target) return;
+        // P0.4 п.1: своп в уже «загруженный», но отравленный мозг не должен оставлять его больным.
+        var healthy = target == BrainType.Chat ? _chatBrain.IsHealthy : _gameBrain.IsHealthy;
+        if (_loadedBrain == target && healthy) return;
         if (_loadedBrain == BrainType.Game) await _gameBrain.UnloadAsync(ct).ConfigureAwait(false);
         else if (_loadedBrain == BrainType.Chat) await _chatBrain.UnloadAsync(ct).ConfigureAwait(false);
         lock (_stateLock) { _loadedBrain = null; }
 
-        if (target == BrainType.Chat) await _chatBrain.InitializeAsync(ct).ConfigureAwait(false);
-        else await _gameBrain.InitializeAsync(ct).ConfigureAwait(false);
+        if (target == BrainType.Chat)
+        {
+            if (_chatBrain.IsHealthy) await _chatBrain.InitializeAsync(ct).ConfigureAwait(false);
+            else await _chatBrain.SoftRestartAsync(ct).ConfigureAwait(false);
+        }
+        else
+        {
+            if (_gameBrain.IsHealthy) await _gameBrain.InitializeAsync(ct).ConfigureAwait(false);
+            else await _gameBrain.SoftRestartAsync(ct).ConfigureAwait(false);
+        }
 
         lock (_stateLock) { _loadedBrain = target; }
         _logger.LogInformation("Swap: загружен {Brain}", target);
