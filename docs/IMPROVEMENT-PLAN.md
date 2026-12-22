@@ -7,7 +7,14 @@
 > DLL, preload по бэкенду, диагностика с листингом каталогов, self-check строка, первый тест-проект
 > `tests/YuiAssistant.Tests` (раскладка 0.30.0). Сборка/тесты/runtime **не выполнялись**; критерий
 > приёмки на машине заказчика (Vulkan прошёл пробную загрузку, `GpuLayerCount > 0`, ≥25–30 ток/с)
-> остаётся открытым. Следующий шаг по критическому пути — P0.2 (пп. 1–4, 9) → P0.3.
+> остаётся открытым.
+> **Обновление 2026-12-22 (P1.4):** P0.2 (пп.1–4,9), P0.3, P0.4, P1.1, P1.2, P1.3 внесены в код
+> (см. статусы секций и git log). **P1.4 закрыт в коде целиком** (коммиты `973c3af`/`1c00a70`/`73261ad`/`c9f549a`):
+> авто-докачка espeak-ng-data для Piper (fallback только при неудаче), белый список SafetyService,
+> AEC PauseMicDuringTts + гистерезис wake-word, лимит размера JSON и таймаут чтения тела MOD-API (413/408),
+> VerboseLog + фильтр нативного лога llama.cpp до WARNING после первой загрузки. Сборка/тесты/runtime
+> **не выполнялись**; `[accept]` — прогон на машине заказчика (русский синтез Piper, частота ложных wake-word,
+> отсутствие KV-дампа в логе). Следующий шаг — P1.5 (хуманизация) / P2 (тесты и CI).
 >
 > Цели заказчика:
 > 1. ИИ одновременно **говорит, играет, общается с пользователем и выполняет его команды**; целевой сценарий — пройти Minecraft и заниматься совместными активностями.
@@ -511,6 +518,19 @@ LLM выбирает **навык с параметрами**, а не сыры�
 ---
 
 ## P1.4 — Прочие исправления ассистента (из анализа)
+
+> **Статус 2026-12-22: `[code]` внесён целиком** (коммиты `973c3af`/`1c00a70`/`73261ad`/`c9f549a`).
+> п.1 `PiperDataProvisioner`: авто-докачка `espeak-ng-data` из официального архива piper при первом
+> старте, fallback на System.Speech только если докачка выключена/не удалась (убран перманентный fallback).
+> п.2 `SafetyService`: белый список cmdlet'ов + подтверждение опасных (коммит `73b6db4`).
+> п.3 AEC `PauseMicDuringTts` (коммит `9c02481`) + `WakeWordHysteresis` (активация по N подряд,
+> удержание releaseMs) в `CheckWakeWordAsync`. п.4 токен (P1.1) и очередь с id (P0.4) уже были;
+> добавлены `RequestBodyReader.ReadLimitedAsync` (лимит `Game:MaxRequestBytes`=1 MiB → 413) и таймаут
+> чтения (`Game:RequestReadTimeoutMs`=5000 → 408). п.5 `Game:VerboseLog` (коммит `9c02481`) +
+> `GgmlNative.ShouldLogNative`/`MarkFirstLoadCompleted` — нативный лог до WARNING после первой загрузки
+> (`Hardware:SuppressNativeLogAfterLoad`), статистика OOM/offload парсится независимо.
+> Тесты `WakeWordHysteresisTests`/`RequestBodyReaderTests`/`NativeLogFilterTests`. Сборка/тесты/runtime
+> **не выполнялись**; `[accept]` — прогон на машине заказчика.
 
 1. **TTS Piper:** добавить `espeak-ng-data/` в `ModelsData/vits-piper-ru_RU-denis-medium/`
    (взять из полного архива модели, ~10 МБ) либо авто-докачка при первом старте;
