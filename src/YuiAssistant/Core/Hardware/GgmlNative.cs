@@ -35,6 +35,25 @@ public static class GgmlNative
     private static LlamaLogCallback? _logCallback;
     private static bool _logCaptureInstalled;
 
+    // P1.4 п.5: после первой загрузки нативный лог фильтруется до WARNING (KV-дамп спам).
+    private static bool _firstLoadCompleted;
+    /// <summary>Разрешить фильтрацию нативного лога после первой загрузки (конфиг Hardware:SuppressNativeLogAfterLoad).</summary>
+    public static bool SuppressVerboseAfterLoad { get; set; } = true;
+    /// <summary>Отметить первую успешную загрузку модели — включить фильтрацию нативного спама.</summary>
+    public static void MarkFirstLoadCompleted() => _firstLoadCompleted = true;
+
+    /// <summary>
+    /// P1.4 п.5: решение о логировании нативной строки. ggml levels: 0=NONE,1=INFO,2=WARN,3=ERROR,4=DEBUG,5=CONT.
+    /// После первой загрузки (если SuppressVerboseAfterLoad) — только WARN/ERROR; NONE не логируется никогда.
+    /// </summary>
+    public static bool ShouldLogNative(int level, bool suppressVerbose, bool firstLoadCompleted)
+    {
+        if (level == 0) return false;
+        if (suppressVerbose && firstLoadCompleted)
+            return level == 2 || level == 3;
+        return true;
+    }
+
     // ---- Статистика, распарсенная из нативного лога ----
     private static int? _offloadedLayers;
     private static int? _totalLayers;
@@ -268,13 +287,17 @@ public static class GgmlNative
 
             ParseLine(line);
 
+            // P1.4 п.5: после первой загрузки — только WARN/ERROR (убрать KV-дамп спам).
+            // ParseLine выше выполняется всегда: статистика OOM/offload парсится из INFO независимо.
+            if (!ShouldLogNative(level, SuppressVerboseAfterLoad, _firstLoadCompleted)) return;
+
             // ggml levels: 0=NONE, 1=INFO, 2=WARN, 3=ERROR, 4=DEBUG, 5=CONT.
             var logger = _logger;
             if (logger == null) return;
 
             switch (level)
             {
-                case 3: logger.LogWarning("[native] {Line}", line); break;
+                case 3: logger.LogError("[native] {Line}", line); break;
                 case 2: logger.LogWarning("[native] {Line}", line); break;
                 case 4: logger.LogDebug("[native] {Line}", line); break;
                 default: logger.LogInformation("[native] {Line}", line); break;

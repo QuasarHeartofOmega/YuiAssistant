@@ -111,6 +111,9 @@ public static class LlmLoadHelper
 
                 logger.LogInformation("{Brain}: загружен, {Stats}", brainName, GgmlNative.StatsSummary());
 
+                // P1.4 п.5: первая успешная загрузка — дальше нативный лог только WARN/ERROR.
+                GgmlNative.MarkFirstLoadCompleted();
+
                 // P0.1 п.5: self-check фактического оффлоада (не плана) сразу после загрузки.
                 var gpu = GpuProbe.Detect(logger);
                 var blocks = GgufInspector.TryInspect(modelPath)?.BlockCount ?? 0;

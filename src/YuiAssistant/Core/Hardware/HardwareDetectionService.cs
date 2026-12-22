@@ -90,6 +90,8 @@ public class HardwareDetectionService : IHardwareDetectionService
         // Перехват нативного лога — только после финального выбора бэкенда,
         // чтобы callback не ссылался на выгруженную DLL отклонённого кандидата.
         GgmlNative.InstallLogCapture(_logger);
+        // P1.4 п.5: фильтрация нативного спама после первой загрузки управляется конфигом.
+        GgmlNative.SuppressVerboseAfterLoad = _settings.Hardware.SuppressNativeLogAfterLoad;
 
         if (ActiveBackend != AiBackend.Cpu)
             GpuProbe.EnrichFromNative(_logger);
