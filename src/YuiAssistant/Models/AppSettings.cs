@@ -65,6 +65,16 @@ public class VoiceSettings
 
     public double VadRmsThreshold { get; set; } = 0.02;
     public int VadZeroCrossingThreshold { get; set; } = 150;
+
+    /// <summary>P1.4 п.1: авто-докачка espeak-ng-data при первом старте (иначе fallback на System.Speech).</summary>
+    public bool PiperDataAutoDownload { get; set; } = true;
+    /// <summary>P1.4 п.1: URL архива piper с espeak-ng-data (пусто = официальный релиз).</summary>
+    public string PiperDataUrl { get; set; } = "";
+
+    /// <summary>P1.4 п.3: сколько подряд срабатываний wake-word нужно для активации (гистерезис).</summary>
+    public int WakeWordActivateHits { get; set; } = 2;
+    /// <summary>P1.4 п.3: сколько мс держать активацию после последнего срабатывания wake-word.</summary>
+    public int WakeWordReleaseMs { get; set; } = 1500;
 }
 
 public class GameSettings

@@ -11,6 +11,7 @@ using Vosk;
 using Whisper.net;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
+using YuiAssistant.Core.Voice;
 
 namespace YuiAssistant.Services.Voice;
 
@@ -29,6 +30,8 @@ public class VoiceService : IVoiceService
     // синтез идёт через System.Speech (честный fallback с предупреждением в логе).
     private OfflineTts? _piperTts;
     private readonly SemaphoreSlim _ttsGate = new(1, 1);
+    // P1.4 п.3: гистерезис порога wake-word (активация по N подряд, удержание после последнего).
+    private readonly WakeWordHysteresis _wakeHysteresis;
 
     public bool IsMicMuted { get; private set; }
     public bool IsAssistantMuted { get; private set; }
@@ -39,6 +42,7 @@ public class VoiceService : IVoiceService
     {
         _settings = settings.Value;
         _logger = logger;
+        _wakeHysteresis = new WakeWordHysteresis(_settings.Voice.WakeWordActivateHits, _settings.Voice.WakeWordReleaseMs);
     }
 
     public async Task InitializeAsync(CancellationToken cancellationToken)
@@ -92,10 +96,15 @@ public class VoiceService : IVoiceService
 
             if (!Directory.Exists(dataDir))
             {
-                _logger.LogWarning(
-                    "Piper TTS: в {Dir} нет каталога espeak-ng-data — фонемизация русского невозможна. " +
-                    "Скачайте полный архив vits-piper-ru_RU-denis-medium (см. docs/MODELS.md). TTS через System.Speech.", dir);
-                return;
+                // P1.4 п.1: авто-докачка espeak-ng-data при первом старте; fallback только при неудаче.
+                var ok = PiperDataProvisioner.EnsureAsync(dir, _settings.Voice.PiperDataUrl,
+                    _settings.Voice.PiperDataAutoDownload, _logger, CancellationToken.None).GetAwaiter().GetResult();
+                if (!ok)
+                {
+                    _logger.LogWarning(
+                        "Piper TTS: в {Dir} нет espeak-ng-data и авто-докачка не удалась — фонемизация русского невозможна. TTS через System.Speech.", dir);
+                    return;
+                }
             }
 
             var config = new OfflineTtsConfig();
@@ -210,7 +219,10 @@ public class VoiceService : IVoiceService
                 text += segment.Text;
             }
 
-            return text.ToLowerInvariant().Contains("юя") || text.ToLowerInvariant().Contains("юи") || text.ToLowerInvariant().Contains("yui");
+            var lower = text.ToLowerInvariant();
+            var detected = lower.Contains("юя") || lower.Contains("юи") || lower.Contains("yui");
+            // P1.4 п.3: гистерезис — одиночный ложный кадр не активирует, активация не дрожит.
+            return _wakeHysteresis.Register(detected, DateTime.UtcNow);
         }
         catch (Exception ex)
         {
