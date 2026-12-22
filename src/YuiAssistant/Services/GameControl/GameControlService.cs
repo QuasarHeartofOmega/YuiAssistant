@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using YuiAssistant.Core.Context;
 using YuiAssistant.Core.Game;
+using YuiAssistant.Core.GameControl;
 using YuiAssistant.Interfaces;
 using YuiAssistant.Models;
 
@@ -157,6 +158,16 @@ public class GameControlService : IGameControlService
                 response.StatusCode = 404;
             }
         }
+        catch (RequestTooLargeException ex)
+        {
+            _logger.LogWarning("MOD-API: {Message}", ex.Message);
+            response.StatusCode = 413;
+        }
+        catch (RequestReadTimeoutException ex)
+        {
+            _logger.LogWarning("MOD-API: {Message}", ex.Message);
+            response.StatusCode = 408;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error handling game request");
@@ -265,8 +276,22 @@ public class GameControlService : IGameControlService
 
     private async Task<string> ReadBodyAsync(HttpListenerRequest request, CancellationToken ct)
     {
-        using var reader = new System.IO.StreamReader(request.InputStream, request.ContentEncoding);
-        return await reader.ReadToEndAsync(ct);
+        // P1.4 п.4: лимит размера JSON + таймаут чтения тела (защита от гигантского/медленного запроса).
+        var maxBytes = _settings.Game.MaxRequestBytes;
+        if (request.ContentLength64 > maxBytes)
+            throw new RequestTooLargeException(maxBytes);
+
+        var timeoutMs = _settings.Game.RequestReadTimeoutMs;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(timeoutMs);
+        try
+        {
+            return await RequestBodyReader.ReadLimitedAsync(request.InputStream, request.ContentEncoding, maxBytes, timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new RequestReadTimeoutException(timeoutMs);
+        }
     }
 
     public Task SendActionAsync(GameActionDto action, CancellationToken cancellationToken)

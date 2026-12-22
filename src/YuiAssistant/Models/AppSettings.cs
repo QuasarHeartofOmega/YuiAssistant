@@ -102,6 +102,11 @@ public class GameSettings
 
     /// <summary>P0.3 п.3: решение старше этого TTL не отправляется в мод (устарело).</summary>
     public int DecisionTtlMs { get; set; } = 10000;
+
+    /// <summary>P1.4 п.4: лимит размера тела запроса MOD-API, байт (больше — 413).</summary>
+    public int MaxRequestBytes { get; set; } = 1_048_576;
+    /// <summary>P1.4 п.4: таймаут чтения тела запроса, мс (медленный клиент — 408).</summary>
+    public int RequestReadTimeoutMs { get; set; } = 5000;
 }
 
 /// <summary>Долговременная память: семантический поиск и LLM-экстракция фактов (PLAN.md п.10, п.3).</summary>
@@ -172,4 +177,7 @@ public class HardwareSettings
     /// Auto: ResidentPolicy оценивает совокупный футпринт обеих моделей по свободной памяти.
     /// </summary>
     public string Residency { get; set; } = "Auto";
+
+    /// <summary>P1.4 п.5: после первой загрузки фильтровать нативный лог llama.cpp до WARNING (убрать KV-дамп спам).</summary>
+    public bool SuppressNativeLogAfterLoad { get; set; } = true;
 }
